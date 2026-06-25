@@ -13,7 +13,13 @@
     "dev": "node --import tsx src/server/mcp-server.ts",
     "init-storage": "node --import tsx src/cli/init-storage.ts",
     "rebuild-index": "node --import tsx src/cli/rebuild-index.ts",
-    "validate-index": "node --import tsx src/cli/validate-index.ts"
+    "validate-index": "node --import tsx src/cli/validate-index.ts",
+    "enqueue-ingest": "node --import tsx src/cli/enqueue-ingest.ts",
+    "run-ingest-job": "node --import tsx src/cli/run-ingest-job.ts",
+    "search-nodes": "node --import tsx src/cli/search-nodes.ts",
+    "activate-context": "node --import tsx src/cli/activate-context.ts",
+    "list-proposals": "node --import tsx src/cli/list-proposals.ts",
+    "decide-proposal": "node --import tsx src/cli/decide-proposal.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.13.0",
