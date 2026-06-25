@@ -1,0 +1,33 @@
+{
+  "name": "nexusmemory",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local-first dialogue-driven semantic context engine.",
+  "bin": {
+    "nexusmemory": "./dist/server/mcp-server.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "dev": "node --import tsx src/server/mcp-server.ts",
+    "init-storage": "node --import tsx src/cli/init-storage.ts",
+    "rebuild-index": "node --import tsx src/cli/rebuild-index.ts",
+    "validate-index": "node --import tsx src/cli/validate-index.ts"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.13.0",
+    "better-sqlite3": "^11.10.0",
+    "yaml": "^2.7.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

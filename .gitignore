@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+.DS_Store
+storage/nexus.db
+storage/ingest/*
+storage/assets/*
+storage/proposals/*
+storage/index/
+!storage/ingest/.gitkeep
+!storage/assets/.gitkeep
+!storage/proposals/.gitkeep

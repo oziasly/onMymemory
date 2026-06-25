@@ -1,0 +1,160 @@
+import fs from "node:fs";
+import path from "node:path";
+import YAML from "yaml";
+import { assertInside, ensureStorageDirs, getPaths, toPosixPath } from "../config.js";
+import { nowIso } from "./ids.js";
+import type { OkfConnection, OkfMetadata, OkfNode, OkfNodeType } from "../types/schema.js";
+
+const FRONT_MATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
+
+const VALID_NODE_TYPES = new Set<OkfNodeType>([
+  "concept",
+  "claim",
+  "project",
+  "hub",
+  "file",
+  "decision",
+  "asset/image"
+]);
+
+export function nodeIdToPath(id: string): string {
+  if (!id || id.startsWith("/") || id.includes("..")) {
+    throw new Error(`Invalid OKF node id: ${id}`);
+  }
+  const paths = ensureStorageDirs();
+  const filePath = path.join(paths.indexDir, `${id}.md`);
+  assertInside(filePath, paths.indexDir);
+  return filePath;
+}
+
+export function pathToNodeId(filePath: string): string {
+  const paths = getPaths();
+  const absolute = path.resolve(filePath);
+  assertInside(absolute, paths.indexDir);
+  const relative = path.relative(paths.indexDir, absolute);
+  if (!relative.endsWith(".md")) {
+    throw new Error(`OKF file must end with .md: ${filePath}`);
+  }
+  return toPosixPath(relative.slice(0, -3));
+}
+
+export function normalizeConnection(connection: OkfConnection): OkfConnection {
+  const timestamp = nowIso();
+  return {
+    target: connection.target,
+    relation: connection.relation,
+    created_at: connection.created_at ?? timestamp,
+    updated_at: connection.updated_at ?? connection.created_at ?? timestamp,
+    last_activated_at: connection.last_activated_at ?? null,
+    confidence: connection.confidence ?? 1,
+    weight: connection.weight ?? 1,
+    evidence: connection.evidence ?? [],
+    decay: connection.decay
+  };
+}
+
+export function normalizeMetadata(input: Partial<OkfMetadata> & Pick<OkfMetadata, "id" | "name" | "type">): OkfMetadata {
+  const timestamp = nowIso();
+  return {
+    type: input.type,
+    id: input.id,
+    name: input.name,
+    aliases: input.aliases ?? [],
+    parent_hubs: input.parent_hubs ?? [],
+    connections: (input.connections ?? []).map(normalizeConnection),
+    raw_sources: input.raw_sources ?? [],
+    asset: input.asset,
+    created_at: input.created_at ?? timestamp,
+    updated_at: input.updated_at ?? timestamp
+  };
+}
+
+export function parseOkfMarkdown(markdown: string, filePath?: string): OkfNode {
+  const match = markdown.match(FRONT_MATTER_RE);
+  if (!match) {
+    throw new Error(`Missing YAML Front Matter${filePath ? ` in ${filePath}` : ""}`);
+  }
+  const rawMetadata = YAML.parse(match[1] ?? "") as Partial<OkfMetadata>;
+  if (!rawMetadata?.id || !rawMetadata?.name || !rawMetadata?.type) {
+    throw new Error(`OKF metadata requires id, name and type${filePath ? ` in ${filePath}` : ""}`);
+  }
+  return {
+    metadata: normalizeMetadata(rawMetadata as Partial<OkfMetadata> & Pick<OkfMetadata, "id" | "name" | "type">),
+    content: match[2] ?? "",
+    filePath
+  };
+}
+
+export function readOkfNode(filePathOrId: string): OkfNode {
+  const filePath = filePathOrId.endsWith(".md") ? filePathOrId : nodeIdToPath(filePathOrId);
+  const markdown = fs.readFileSync(filePath, "utf8");
+  const node = parseOkfMarkdown(markdown, filePath);
+  return node;
+}
+
+export function serializeOkfNode(node: OkfNode): string {
+  const metadata = normalizeMetadata(node.metadata);
+  return `---\n${YAML.stringify(metadata)}---\n\n${node.content.trimStart()}`;
+}
+
+export function writeOkfNode(node: OkfNode): string {
+  const metadata = normalizeMetadata(node.metadata);
+  const filePath = nodeIdToPath(metadata.id);
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tempPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tempPath, serializeOkfNode({ ...node, metadata }), "utf8");
+  fs.renameSync(tempPath, filePath);
+  return filePath;
+}
+
+export function listOkfFiles(): string[] {
+  const paths = ensureStorageDirs();
+  const files: string[] = [];
+  function walk(dir: string): void {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === ".git") continue;
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(fullPath);
+      } else if (entry.isFile() && entry.name.endsWith(".md")) {
+        files.push(fullPath);
+      }
+    }
+  }
+  walk(paths.indexDir);
+  return files.sort();
+}
+
+export function markdownSummary(content: string, maxChars = 1200): string {
+  return content
+    .replace(/^---[\s\S]*?---/m, "")
+    .replace(/^# .+$/gm, "")
+    .trim()
+    .slice(0, maxChars);
+}
+
+export function validateOkfNode(node: OkfNode): string[] {
+  const errors: string[] = [];
+  const { metadata } = node;
+  if (!metadata.id) errors.push("id is required");
+  if (!metadata.name) errors.push("name is required");
+  if (!metadata.type) errors.push("type is required");
+  if (!VALID_NODE_TYPES.has(metadata.type)) errors.push(`unsupported type: ${metadata.type}`);
+  if (node.filePath) {
+    const expected = pathToNodeId(node.filePath);
+    if (expected !== metadata.id) {
+      errors.push(`id must match path: expected ${expected}, got ${metadata.id}`);
+    }
+  }
+  for (const [index, connection] of metadata.connections.entries()) {
+    if (!connection.target) errors.push(`connections[${index}].target is required`);
+    if (!connection.relation) errors.push(`connections[${index}].relation is required`);
+    if ((connection.confidence ?? 1) < 0 || (connection.confidence ?? 1) > 1) {
+      errors.push(`connections[${index}].confidence must be between 0 and 1`);
+    }
+    if ((connection.weight ?? 1) < 0 || (connection.weight ?? 1) > 1) {
+      errors.push(`connections[${index}].weight must be between 0 and 1`);
+    }
+  }
+  return errors;
+}

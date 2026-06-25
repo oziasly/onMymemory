@@ -1,0 +1,147 @@
+import { normalizeText } from "./ids.js";
+import type { GraphEdge, OkfNodeType, SearchCandidate } from "../types/schema.js";
+import type { NexusDatabase } from "../storage/sqlite.js";
+
+type NodeRow = {
+  id: string;
+  name: string;
+  type: OkfNodeType;
+};
+
+type EdgeRow = {
+  source: string;
+  target: string;
+  relation_type: string;
+  confidence: number;
+  weight: number;
+};
+
+function uniqueCandidates(candidates: SearchCandidate[], limit: number): SearchCandidate[] {
+  const byId = new Map<string, SearchCandidate>();
+  for (const candidate of candidates) {
+    const existing = byId.get(candidate.id);
+    if (!existing || candidate.score > existing.score) {
+      byId.set(candidate.id, candidate);
+    }
+  }
+  return [...byId.values()].sort((a, b) => b.score - a.score).slice(0, limit);
+}
+
+function ftsQuery(query: string): string {
+  return normalizeText(query)
+    .split(" ")
+    .filter(Boolean)
+    .map((token) => `${token}*`)
+    .join(" OR ");
+}
+
+export function searchNodes(db: NexusDatabase, query: string, limit = 10): SearchCandidate[] {
+  const normalized = normalizeText(query);
+  if (!normalized) return [];
+  const candidates: SearchCandidate[] = [];
+
+  const exact = db.prepare("SELECT id, name, type FROM nodes WHERE id = ? OR lower(name) = lower(?)").all(query, query) as NodeRow[];
+  for (const row of exact) {
+    candidates.push({ ...row, score: 1, reason: "exact" });
+  }
+
+  const aliasRows = db.prepare(`
+SELECT n.id, n.name, n.type
+FROM aliases a
+JOIN nodes n ON n.id = a.node_id
+WHERE a.normalized_alias = ?
+`).all(normalized) as NodeRow[];
+  for (const row of aliasRows) {
+    candidates.push({ ...row, score: 0.96, reason: "alias" });
+  }
+
+  const like = `%${query}%`;
+  const likeRows = db.prepare("SELECT id, name, type FROM nodes WHERE id LIKE ? OR name LIKE ? LIMIT ?").all(like, like, limit) as NodeRow[];
+  for (const row of likeRows) {
+    candidates.push({ ...row, score: 0.78, reason: "like" });
+  }
+
+  const matchQuery = ftsQuery(query);
+  if (matchQuery) {
+    try {
+      const ftsRows = db.prepare(`
+SELECT n.id, n.name, n.type, bm25(node_fts) AS rank
+FROM node_fts
+JOIN nodes n ON n.id = node_fts.id
+WHERE node_fts MATCH ?
+ORDER BY rank
+LIMIT ?
+`).all(matchQuery, limit) as Array<NodeRow & { rank: number }>;
+      for (const row of ftsRows) {
+        candidates.push({ id: row.id, name: row.name, type: row.type, score: 0.7, reason: "fts" });
+      }
+    } catch {
+      // FTS syntax can reject punctuation-heavy queries. LIKE/exact candidates still apply.
+    }
+  }
+
+  return uniqueCandidates(candidates, limit);
+}
+
+export function getNodeRecord(db: NexusDatabase, id: string): NodeRow | undefined {
+  return db.prepare("SELECT id, name, type FROM nodes WHERE id = ?").get(id) as NodeRow | undefined;
+}
+
+export function getEdgesForNodes(db: NexusDatabase, ids: string[]): GraphEdge[] {
+  if (ids.length === 0) return [];
+  const placeholders = ids.map(() => "?").join(",");
+  return db.prepare(`
+SELECT source, target, relation_type, confidence, weight
+FROM edges
+WHERE source IN (${placeholders}) OR target IN (${placeholders})
+`).all(...ids, ...ids) as GraphEdge[];
+}
+
+export function expandSubgraph(
+  db: NexusDatabase,
+  seedIds: string[],
+  options: { maxNodes?: number; depth?: number } = {}
+): { nodeIds: string[]; edges: GraphEdge[] } {
+  const maxNodes = options.maxNodes ?? 20;
+  const depth = options.depth ?? 2;
+  const seen = new Set<string>();
+  const queue: Array<{ id: string; depth: number }> = seedIds.map((id) => ({ id, depth: 0 }));
+  const edges: GraphEdge[] = [];
+
+  while (queue.length > 0 && seen.size < maxNodes) {
+    const current = queue.shift();
+    if (!current || seen.has(current.id)) continue;
+    seen.add(current.id);
+    if (current.depth >= depth) continue;
+
+    const rows = db.prepare(`
+SELECT source, target, relation_type, confidence, weight
+FROM edges
+WHERE source = ? OR target = ?
+ORDER BY
+  CASE relation_type
+    WHEN 'part_of' THEN 0
+    WHEN 'contradict' THEN 1
+    WHEN 'supersedes' THEN 2
+    WHEN 'supports' THEN 3
+    ELSE 4
+  END,
+  weight DESC,
+  confidence DESC
+LIMIT 20
+`).all(current.id, current.id) as EdgeRow[];
+
+    for (const row of rows) {
+      edges.push(row);
+      const next = row.source === current.id ? row.target : row.source;
+      if (!seen.has(next) && seen.size + queue.length < maxNodes) {
+        queue.push({ id: next, depth: current.depth + 1 });
+      }
+    }
+  }
+
+  return {
+    nodeIds: [...seen],
+    edges
+  };
+}

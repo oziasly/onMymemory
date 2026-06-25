@@ -1,0 +1,227 @@
+import { activateContext } from "../core/context-activation.js";
+import { createAnchor, createNode, updateNode, addRelation } from "../core/evolution.js";
+import { enqueueIngest, getIngestJob, retryFailedJobs, runIngestJob } from "../core/ingest.js";
+import { inspectLocks } from "../core/locking.js";
+import { readOkfNode } from "../core/okf.js";
+import { decideProposal, listProposals } from "../core/proposals.js";
+import { rebuildIndex, validateIndex } from "../core/rebuild-index.js";
+import { searchNodes, getEdgesForNodes } from "../core/graph.js";
+import { openDatabase } from "../storage/sqlite.js";
+
+export const toolDefinitions = [
+  {
+    name: "search_nodes",
+    description: "Search OKF nodes by id, name, aliases or FTS/BM25 text.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        limit: { type: "number" }
+      },
+      required: ["query"]
+    }
+  },
+  {
+    name: "get_node",
+    description: "Read an OKF node and its adjacent edges.",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" } },
+      required: ["id"]
+    }
+  },
+  {
+    name: "activate_context",
+    description: "Activate a local OKF subgraph and build a token-bounded context package.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: { type: "string" },
+        token_budget: { type: "number" }
+      },
+      required: ["query"]
+    }
+  },
+  {
+    name: "enqueue_ingest",
+    description: "Create a persistent ingest job for a raw file under storage/raw.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        raw_path: { type: "string" },
+        source_client: { type: "string" }
+      },
+      required: ["raw_path"]
+    }
+  },
+  {
+    name: "get_ingest_job",
+    description: "Read ingest job status.",
+    inputSchema: {
+      type: "object",
+      properties: { job_id: { type: "string" } },
+      required: ["job_id"]
+    }
+  },
+  {
+    name: "run_ingest_job",
+    description: "Run analysis and write phases for an ingest job.",
+    inputSchema: {
+      type: "object",
+      properties: { job_id: { type: "string" } },
+      required: ["job_id"]
+    }
+  },
+  {
+    name: "create_node",
+    description: "Create a new OKF node through the mutation queue.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        type: { type: "string" },
+        id: { type: "string" },
+        name: { type: "string" },
+        summary: { type: "string" },
+        aliases: { type: "array", items: { type: "string" } },
+        parent_hubs: { type: "array", items: { type: "string" } },
+        connections: { type: "array" },
+        raw_sources: { type: "array" }
+      },
+      required: ["type", "name", "summary"]
+    }
+  },
+  {
+    name: "update_node",
+    description: "Patch an existing OKF node.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        patch: { type: "object" }
+      },
+      required: ["id", "patch"]
+    }
+  },
+  {
+    name: "add_relation",
+    description: "Add or replace a semantic edge in an OKF node.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        source: { type: "string" },
+        target: { type: "string" },
+        relation_type: { type: "string" },
+        metadata: { type: "object" }
+      },
+      required: ["source", "target", "relation_type"]
+    }
+  },
+  {
+    name: "create_anchor",
+    description: "Create a hub/project anchor and attach child nodes.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        name: { type: "string" },
+        reason: { type: "string" },
+        child_node_ids: { type: "array", items: { type: "string" } },
+        type: { type: "string" }
+      },
+      required: ["name", "reason", "child_node_ids"]
+    }
+  },
+  {
+    name: "list_proposals",
+    description: "List human review proposals.",
+    inputSchema: {
+      type: "object",
+      properties: { status: { type: "string" } }
+    }
+  },
+  {
+    name: "decide_proposal",
+    description: "Apply a human decision to a proposal.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        action: { type: "string" }
+      },
+      required: ["id", "action"]
+    }
+  },
+  {
+    name: "rebuild_index",
+    description: "Rebuild SQLite topology from OKF Markdown.",
+    inputSchema: { type: "object", properties: {} }
+  },
+  {
+    name: "validate_index",
+    description: "Validate OKF Markdown, graph edges and raw references.",
+    inputSchema: { type: "object", properties: {} }
+  },
+  {
+    name: "inspect_locks",
+    description: "Inspect active mutation locks.",
+    inputSchema: { type: "object", properties: {} }
+  },
+  {
+    name: "retry_failed_jobs",
+    description: "Retry failed ingest jobs.",
+    inputSchema: { type: "object", properties: {} }
+  }
+] as const;
+
+export async function dispatchTool(name: string, args: Record<string, unknown> = {}): Promise<unknown> {
+  const db = openDatabase();
+  try {
+    switch (name) {
+      case "search_nodes":
+        return searchNodes(db, String(args.query), Number(args.limit ?? 10));
+      case "get_node": {
+        const node = readOkfNode(String(args.id));
+        return { ...node, edges: getEdgesForNodes(db, [String(args.id)]) };
+      }
+      case "activate_context":
+        return activateContext(db, String(args.query), Number(args.token_budget ?? 5000));
+      case "enqueue_ingest":
+        return enqueueIngest(String(args.raw_path), String(args.source_client ?? "mcp"), db);
+      case "get_ingest_job":
+        return getIngestJob(String(args.job_id), db);
+      case "run_ingest_job":
+        return runIngestJob(String(args.job_id), db);
+      case "create_node":
+        return createNode(args as Parameters<typeof createNode>[0], { client: "mcp", session: "mcp_session" }, db);
+      case "update_node":
+        return updateNode(String(args.id), args.patch as Parameters<typeof updateNode>[1], { client: "mcp", session: "mcp_session" }, db);
+      case "add_relation":
+        return addRelation(
+          String(args.source),
+          String(args.target),
+          String(args.relation_type),
+          (args.metadata ?? {}) as Parameters<typeof addRelation>[3],
+          { client: "mcp", session: "mcp_session" },
+          db
+        );
+      case "create_anchor":
+        return createAnchor(args as Parameters<typeof createAnchor>[0], { client: "mcp", session: "mcp_session" }, db);
+      case "list_proposals":
+        return listProposals(args.status ? String(args.status) : undefined, db);
+      case "decide_proposal":
+        return decideProposal(String(args.id), String(args.action), db);
+      case "rebuild_index":
+        return rebuildIndex(db);
+      case "validate_index":
+        return validateIndex(db);
+      case "inspect_locks":
+        return inspectLocks(db);
+      case "retry_failed_jobs":
+        return retryFailedJobs(db);
+      default:
+        throw new Error(`Unknown tool: ${name}`);
+    }
+  } finally {
+    db.close();
+  }
+}
