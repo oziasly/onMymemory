@@ -2,6 +2,13 @@
 
 ## Done（本轮）
 
+- 中文召回修复：FTS 索引加入 CJK 2-gram 列（`node_fts.bigrams`），查询侧
+  bigram 展开——"黄灯策略" 可召回 "黄灯运行策略"（此前空结果）。存量库
+  迁移：FTS5 虚拟表不支持 ALTER，initDb 检测缺列时 DROP 重建，`rebuild-index`
+  填充。3 个新测试。
+- Proposal 动作补全（PRD §3.6.3）：`delete_relation`（删边）/ `downgrade_relation`
+  （降权）/ `accept_relation`（确认，可强化）——decay_review / relation_review
+  提议现在有完整裁决闭环。5 个新测试。
 - `approve_merge` 补全（PRD §3.6.3）：`mergeNodes` 完整合并——
   内容/别名/来源/出边去重合并进 target；全库重写指向 source 的入边与
   parent_hubs（防重复边）；删除 source（OKF 文件 + SQLite 级联 + FTS +

@@ -32,6 +32,25 @@ export function safeNodeIdFromName(name: string, prefix: string): string {
   return `${prefix}/${safeSlug(name).toLowerCase()}_${shortHash(name, 8)}`;
 }
 
+/**
+ * CJK character bigrams of a text. FTS5's unicode61 tokenizer treats a run of
+ * Han characters as ONE token, so prefix matching against it fails for queries
+ * that are not a prefix of the whole run ("黄灯策略" can't prefix-match the
+ * token "黄灯运行策略"). Indexing the 2-grams and querying them restores
+ * recall. Non-CJK text yields no bigrams.
+ */
+export function cjkBigrams(text: string): string[] {
+  const segments = text.match(/[\p{Script=Han}]+/gu) ?? [];
+  const bigrams = new Set<string>();
+  for (const segment of segments) {
+    if (segment.length < 2) continue;
+    for (let i = 0; i < segment.length - 1; i += 1) {
+      bigrams.add(segment.slice(i, i + 2));
+    }
+  }
+  return [...bigrams];
+}
+
 export function randomId(prefix: string): string {
   return `${prefix}_${crypto.randomUUID()}`;
 }

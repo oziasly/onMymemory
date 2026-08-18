@@ -62,6 +62,10 @@ npm run search-nodes -- "yellow light" 10
 npm run activate-context -- "yellow light policy" 5000
 ```
 
+CJK recall: FTS indexes Han 2-grams, so partial/overlapping queries like
+"黄灯策略" recall the longer name "黄灯运行策略". Run `npm run rebuild-index`
+once after upgrading to populate the bigram column.
+
 Audit the retrieval feedback loop (PRD §3.4.2/§3.5.4/§5.3/§7.3):
 
 ```bash

@@ -6,7 +6,7 @@ import { normalizeText, nowIso, randomId } from "./ids.js";
 import { listOkfFiles, nodeIdToPath, readOkfNode, writeOkfNode } from "./okf.js";
 import { scopeSql, type ScopeSpec } from "./scope.js";
 import { nodeExists, openDatabase, runTransaction, upsertNode, upsertProposal, type NexusDatabase } from "../storage/sqlite.js";
-import type { OkfConnection, Proposal } from "../types/schema.js";
+import type { OkfConnection, OkfMetadata, Proposal } from "../types/schema.js";
 
 function proposalPath(id: string): string {
   return path.join(ensureStorageDirs().proposalsDir, `${id}.json`);
@@ -106,6 +106,80 @@ function markProposal(db: NexusDatabase, proposal: Proposal, status: Proposal["s
   upsertProposal(db, updated);
   fs.writeFileSync(proposalPath(updated.id), JSON.stringify(updated, null, 2), "utf8");
   return updated;
+}
+
+/** Remove a relation edge from OKF + SQLite and commit (PRD §3.6.3 删除关系). */
+export function removeRelation(
+  sourceId: string,
+  targetId: string,
+  relationType: string,
+  db: NexusDatabase = openDatabase()
+): { removed: boolean } {
+  const node = readOkfNode(sourceId);
+  const remaining = node.metadata.connections.filter(
+    (connection) => !(connection.target === targetId && connection.relation === relationType)
+  );
+  if (remaining.length === node.metadata.connections.length) return { removed: false };
+  node.metadata.connections = remaining;
+  node.metadata.updated_at = nowIso();
+  writeOkfNode(node);
+  db.prepare("DELETE FROM edges WHERE source = ? AND target = ? AND relation_type = ?")
+    .run(sourceId, targetId, relationType);
+  commitIndexChange(`feat(index): remove relation ${sourceId} -${relationType}-> ${targetId}`);
+  return { removed: true };
+}
+
+/** Scale an edge's confidence/weight down (PRD §3.6.3 降权关系). */
+export function downgradeRelation(
+  sourceId: string,
+  targetId: string,
+  relationType: string,
+  factor = 0.5,
+  db: NexusDatabase = openDatabase()
+): { downgraded: boolean; confidence: number; weight: number } {
+  const node = readOkfNode(sourceId);
+  const connection = node.metadata.connections.find(
+    (c) => c.target === targetId && c.relation === relationType
+  );
+  if (!connection) return { downgraded: false, confidence: 0, weight: 0 };
+  const nextConfidence = Math.max(0, Math.min(1, (connection.confidence ?? 1) * factor));
+  const nextWeight = Math.max(0, Math.min(1, (connection.weight ?? 1) * factor));
+  connection.confidence = nextConfidence;
+  connection.weight = nextWeight;
+  connection.updated_at = nowIso();
+  node.metadata.updated_at = nowIso();
+  writeOkfNode(node);
+  db.prepare(`
+UPDATE edges SET confidence = ?, weight = ?, updated_at = ?
+WHERE source = ? AND target = ? AND relation_type = ?
+`).run(nextConfidence, nextWeight, nowIso(), sourceId, targetId, relationType);
+  commitIndexChange(`feat(index): downgrade relation ${sourceId} -${relationType}-> ${targetId}`);
+  return { downgraded: true, confidence: nextConfidence, weight: nextWeight };
+}
+
+/** Confirm an edge under review, optionally reinforcing it (PRD §3.6.3 接受关系). */
+export function confirmRelation(
+  sourceId: string,
+  targetId: string,
+  relationType: string,
+  reinforce = false,
+  db: NexusDatabase = openDatabase()
+): { confirmed: boolean; weight: number } {
+  const node = readOkfNode(sourceId);
+  const connection = node.metadata.connections.find(
+    (c) => c.target === targetId && c.relation === relationType
+  );
+  if (!connection) return { confirmed: false, weight: 0 };
+  if (reinforce) {
+    connection.weight = Math.min(1, (connection.weight ?? 1) + 0.1);
+    connection.updated_at = nowIso();
+    node.metadata.updated_at = nowIso();
+    writeOkfNode(node);
+    db.prepare("UPDATE edges SET weight = ?, updated_at = ? WHERE source = ? AND target = ? AND relation_type = ?")
+      .run(connection.weight, nowIso(), sourceId, targetId, relationType);
+    commitIndexChange(`feat(index): confirm relation ${sourceId} -${relationType}-> ${targetId}`);
+  }
+  return { confirmed: true, weight: connection.weight ?? 1 };
 }
 
 export type MergeResult = {
@@ -264,6 +338,26 @@ export function decideProposal(id: string, action: string, db: NexusDatabase = o
     const targetId = String(proposal.payload.target_id ?? proposal.payload.existing_id ?? "");
     if (!sourceId || !targetId) throw new Error("approve_merge requires source_id/new_id and target_id/existing_id");
     mergeNodes(db, sourceId, targetId, "approved by human review");
+    return markProposal(db, proposal, "applied");
+  }
+
+  // Edge-review actions: accept / downgrade / delete a relation (PRD §3.6.3).
+  // Payloads come from relation_review or decay_review proposals.
+  if (action === "accept_relation" || action === "downgrade_relation" || action === "delete_relation") {
+    const sourceId = String(proposal.payload.source ?? proposal.payload.source_id ?? "");
+    const targetId = String(proposal.payload.target ?? proposal.payload.target_id ?? "");
+    const relationType = String(proposal.payload.relation_type ?? proposal.payload.relation ?? "");
+    if (!sourceId || !targetId || !relationType) {
+      throw new Error(`${action} requires source/target/relation_type in the proposal payload`);
+    }
+    if (action === "delete_relation") {
+      removeRelation(sourceId, targetId, relationType, db);
+    } else if (action === "downgrade_relation") {
+      const factor = Number(proposal.payload.factor ?? 0.5);
+      downgradeRelation(sourceId, targetId, relationType, Number.isFinite(factor) ? factor : 0.5, db);
+    } else {
+      confirmRelation(sourceId, targetId, relationType, Boolean(proposal.payload.reinforce), db);
+    }
     return markProposal(db, proposal, "applied");
   }
 

@@ -1,4 +1,4 @@
-import { normalizeText } from "./ids.js";
+import { cjkBigrams, normalizeText } from "./ids.js";
 import { scopeSql, type ScopeSpec } from "./scope.js";
 import type { GraphEdge, OkfNodeType, SearchCandidate } from "../types/schema.js";
 import type { NexusDatabase } from "../storage/sqlite.js";
@@ -32,7 +32,12 @@ function ftsQuery(query: string): string {
   return normalizeText(query)
     .split(" ")
     .filter(Boolean)
-    .map((token) => `${token}*`)
+    .flatMap((token) => {
+      // Full-token prefix plus CJK bigrams (exact) to restore recall for
+      // queries that overlap a longer CJK name only in the middle/end.
+      const bigrams = cjkBigrams(token).map((b) => `"${b}"`);
+      return [`${token}*`, ...bigrams];
+    })
     .join(" OR ");
 }
 

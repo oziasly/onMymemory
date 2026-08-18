@@ -1,7 +1,7 @@
 import DatabaseConstructor, { type Database } from "better-sqlite3";
 import { ensureStorageDirs } from "../config.js";
 import { markdownSummary } from "../core/okf.js";
-import { normalizeText } from "../core/ids.js";
+import { cjkBigrams, normalizeText } from "../core/ids.js";
 import type { OkfConnection, OkfMetadata, OkfNode, Proposal } from "../types/schema.js";
 
 export type NexusDatabase = Database;
@@ -151,7 +151,16 @@ CREATE INDEX IF NOT EXISTS idx_activation_events_created ON activation_events(cr
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'node_fts'")
     .get();
   if (!ftsExists) {
-    db.exec("CREATE VIRTUAL TABLE node_fts USING fts5(id UNINDEXED, name, aliases, summary)");
+    db.exec("CREATE VIRTUAL TABLE node_fts USING fts5(id UNINDEXED, name, aliases, summary, bigrams)");
+  } else {
+    // Migrate pre-bigram schemas: FTS5 virtual tables cannot be ALTERed, so
+    // rebuild the (empty) table; contents are restored by rebuild_index or
+    // the next upsertNode.
+    const ftsColumns = db.prepare("PRAGMA table_info(node_fts)").all() as Array<{ name: string }>;
+    if (!ftsColumns.some((column) => column.name === "bigrams")) {
+      db.exec("DROP TABLE node_fts");
+      db.exec("CREATE VIRTUAL TABLE node_fts USING fts5(id UNINDEXED, name, aliases, summary, bigrams)");
+    }
   }
 }
 
@@ -174,11 +183,14 @@ export function nodeExists(db: NexusDatabase, nodeId: string): boolean {
 
 function insertFts(db: NexusDatabase, metadata: OkfMetadata, content: string): void {
   db.prepare("DELETE FROM node_fts WHERE id = ?").run(metadata.id);
-  db.prepare("INSERT INTO node_fts (id, name, aliases, summary) VALUES (?, ?, ?, ?)").run(
+  const bigramSource = `${metadata.name} ${metadata.aliases.join(" ")}`;
+  const bigrams = cjkBigrams(bigramSource).join(" ");
+  db.prepare("INSERT INTO node_fts (id, name, aliases, summary, bigrams) VALUES (?, ?, ?, ?, ?)").run(
     metadata.id,
     metadata.name,
     metadata.aliases.join(" "),
-    markdownSummary(content)
+    markdownSummary(content),
+    bigrams
   );
 }
 
