@@ -7,17 +7,19 @@ import { readOkfNode } from "../core/okf.js";
 import { createProposal, decideProposal, listProposals } from "../core/proposals.js";
 import { rebuildIndex, validateIndex } from "../core/rebuild-index.js";
 import { searchNodes, getEdgesForNodes } from "../core/graph.js";
+import { type ScopeSpec } from "../core/scope.js";
 import { openDatabase, type NexusDatabase } from "../storage/sqlite.js";
 
 export const toolDefinitions = [
   {
     name: "search_nodes",
-    description: "Search OKF nodes by id, name, aliases or FTS/BM25 text.",
+    description: "Search OKF nodes by id, name, aliases or FTS/BM25 text. Optional scope: \"user\" or \"project:<pid>\" restricts to that plane; legacy global nodes stay visible in every scope.",
     inputSchema: {
       type: "object",
       properties: {
         query: { type: "string" },
-        limit: { type: "number" }
+        limit: { type: "number" },
+        scope: { type: "string" }
       },
       required: ["query"]
     }
@@ -33,12 +35,13 @@ export const toolDefinitions = [
   },
   {
     name: "activate_context",
-    description: "Activate a local OKF subgraph and build a token-bounded context package.",
+    description: "Activate a local OKF subgraph and build a token-bounded context package. Optional scope restricts retrieval to one plane.",
     inputSchema: {
       type: "object",
       properties: {
         query: { type: "string" },
-        token_budget: { type: "number" }
+        token_budget: { type: "number" },
+        scope: { type: "string" }
       },
       required: ["query"]
     }
@@ -254,13 +257,19 @@ export async function dispatchTool(name: string, args: Record<string, unknown> =
 function dispatchCore(name: string, args: Record<string, unknown>, db: NexusDatabase): unknown {
     switch (name) {
       case "search_nodes":
-        return searchNodes(db, String(args.query), Number(args.limit ?? 10));
+        return searchNodes(db, String(args.query), Number(args.limit ?? 10), args.scope ? String(args.scope) as ScopeSpec : undefined);
       case "get_node": {
         const node = readOkfNode(String(args.id));
         return { ...node, edges: getEdgesForNodes(db, [String(args.id)]) };
       }
       case "activate_context":
-        return activateContext(db, String(args.query), Number(args.token_budget ?? 5000), { client: "mcp", session: "mcp_session" });
+        return activateContext(
+          db,
+          String(args.query),
+          Number(args.token_budget ?? 5000),
+          { client: "mcp", session: "mcp_session" },
+          args.scope ? String(args.scope) as ScopeSpec : undefined
+        );
       case "enqueue_ingest":
         return enqueueIngest(String(args.raw_path), String(args.source_client ?? "mcp"), db);
       case "get_ingest_job":

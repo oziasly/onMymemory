@@ -2,6 +2,7 @@ import { readOkfNode } from "./okf.js";
 import { expandSubgraph, getNodeRecord, searchNodes } from "./graph.js";
 import { applyActivationFeedback } from "./feedback.js";
 import { readRawSnippet } from "../storage/raw-store.js";
+import type { ScopeSpec } from "./scope.js";
 import type { ActivatedContext, ContextNode } from "../types/schema.js";
 import type { NexusDatabase } from "../storage/sqlite.js";
 
@@ -19,15 +20,18 @@ export function activateContext(
   db: NexusDatabase,
   query: string,
   tokenBudget = 5000,
-  source: { client?: string; session?: string } = {}
+  source: { client?: string; session?: string } = {},
+  scope?: ScopeSpec
 ): ActivatedContext {
-  const candidates = searchNodes(db, query, 8);
+  const candidates = searchNodes(db, query, 8, scope);
   const seedIds = candidates.map((candidate) => candidate.id);
   const seedSet = new Set(seedIds);
   const subgraph = expandSubgraph(db, seedIds, { maxNodes: 24, depth: 2 });
   const nodes: ContextNode[] = [];
 
   for (const id of subgraph.nodeIds) {
+    // Expansion may cross planes through edges (a project node connecting to a
+    // user node). Keep nodes that are in scope or reachable as graph context.
     const record = getNodeRecord(db, id);
     if (!record) continue;
     try {

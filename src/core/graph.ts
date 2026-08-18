@@ -1,4 +1,5 @@
 import { normalizeText } from "./ids.js";
+import { scopeSql, type ScopeSpec } from "./scope.js";
 import type { GraphEdge, OkfNodeType, SearchCandidate } from "../types/schema.js";
 import type { NexusDatabase } from "../storage/sqlite.js";
 
@@ -35,12 +36,14 @@ function ftsQuery(query: string): string {
     .join(" OR ");
 }
 
-export function searchNodes(db: NexusDatabase, query: string, limit = 10): SearchCandidate[] {
+export function searchNodes(db: NexusDatabase, query: string, limit = 10, scope?: ScopeSpec): SearchCandidate[] {
   const normalized = normalizeText(query);
   if (!normalized) return [];
   const candidates: SearchCandidate[] = [];
+  const scopeFilter = scopeSql(scope);
 
-  const exact = db.prepare("SELECT id, name, type FROM nodes WHERE id = ? OR lower(name) = lower(?)").all(query, query) as NodeRow[];
+  const exact = db.prepare(`SELECT id, name, type FROM nodes WHERE (id = ? OR lower(name) = lower(?)) AND ${scopeFilter.clause}`)
+    .all(query, query, ...scopeFilter.params) as NodeRow[];
   for (const row of exact) {
     candidates.push({ ...row, score: 1, reason: "exact" });
   }
@@ -49,14 +52,15 @@ export function searchNodes(db: NexusDatabase, query: string, limit = 10): Searc
 SELECT n.id, n.name, n.type
 FROM aliases a
 JOIN nodes n ON n.id = a.node_id
-WHERE a.normalized_alias = ?
-`).all(normalized) as NodeRow[];
+WHERE a.normalized_alias = ? AND ${scopeFilter.clause}
+`).all(normalized, ...scopeFilter.params) as NodeRow[];
   for (const row of aliasRows) {
     candidates.push({ ...row, score: 0.96, reason: "alias" });
   }
 
   const like = `%${query}%`;
-  const likeRows = db.prepare("SELECT id, name, type FROM nodes WHERE id LIKE ? OR name LIKE ? LIMIT ?").all(like, like, limit) as NodeRow[];
+  const likeRows = db.prepare(`SELECT id, name, type FROM nodes WHERE (id LIKE ? OR name LIKE ?) AND ${scopeFilter.clause} LIMIT ?`)
+    .all(like, like, ...scopeFilter.params, limit) as NodeRow[];
   for (const row of likeRows) {
     candidates.push({ ...row, score: 0.78, reason: "like" });
   }
@@ -68,10 +72,10 @@ WHERE a.normalized_alias = ?
 SELECT n.id, n.name, n.type, bm25(node_fts) AS rank
 FROM node_fts
 JOIN nodes n ON n.id = node_fts.id
-WHERE node_fts MATCH ?
+WHERE node_fts MATCH ? AND ${scopeFilter.clause}
 ORDER BY rank
 LIMIT ?
-`).all(matchQuery, limit) as Array<NodeRow & { rank: number }>;
+`).all(matchQuery, ...scopeFilter.params, limit) as Array<NodeRow & { rank: number }>;
       for (const row of ftsRows) {
         candidates.push({ id: row.id, name: row.name, type: row.type, score: 0.7, reason: "fts" });
       }

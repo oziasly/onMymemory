@@ -2,6 +2,11 @@
 
 ## Done（本轮）
 
+- 用户级 / 项目级作用域分层（PRD 附录 §12）：
+  - `user/`（用户级）与 `projects/<pid>/`（项目级）平面；存量无前缀节点全局可见。
+  - `search_nodes` / `activate_context` / 相似检测支持 `scope` 参数（"user" / "project:<pid>"）。
+  - 跨平面显式边桥接：项目激活沿边带出用户级记忆。
+  - DSH 插件 `project` 配置 + 引导；PRD 附录、README、6 个新测试（共 23 个）。
 - `remember` 对话沉淀工具（PRD §3.3）：AI 在对话中一句话把事实沉淀为
   claim/decision/concept 节点，自动生成节点名，幂等复用，走完整写入管线
   （mutation 队列 + 锁 + 相似检测 + Git 审计）。MCP 工具 `remember` + CLI

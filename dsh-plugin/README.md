@@ -63,6 +63,21 @@ agent.cordis.yml`，或 `$DSH_HOME/.agent-presets/<id>/agent.cordis.yml`）每�
 |---|---|---|
 | `storageRoot` | `NEXUS_ROOT` 或 dsh 工作目录 | NexusMemory 存储根（含 `storage/`） |
 | `toolTimeoutMs` | 60000 | 单工具执行超时（毫秒） |
+| `project` | 无 | 当前项目 id（如 `nexusmemory`）。声明后引导模型用 `scope: "project:<pid>"` 检索、用 `projects/<pid>/` 前缀沉淀项目知识 |
+
+## 作用域（用户级 / 项目级）
+
+知识按节点 id 前缀分层，检索用 `scope` 参数限定：
+
+| 平面 | id 前缀 | 用途 |
+|---|---|---|
+| 用户级 | `user/` | 跨项目个人知识（偏好、习惯） |
+| 项目级 | `projects/<pid>/` | 单项目知识；`projects/<pid>` 是该项目锚点 |
+| 全局（旧） | 无前缀 | 分层前的节点，所有作用域可见（可逐步迁移） |
+
+- `search_nodes` / `activate_context` 接受可选 `scope`（`"user"` 或 `"project:<pid>"`），缺省全量。
+- 跨层关联用普通边：项目节点连 `user/` 节点后，项目作用域的激活会沿边把用户级记忆带出。
+- 同一 DSH 实例想挂多个项目：在 patch 里注册多个插件实例（不同 `id` + 不同 `project`）。
 
 ## 与 MCP 模式的关系
 

@@ -4,9 +4,16 @@
 # 解析：name 必须是包名 nexusmemory-dsh。
 # 作为开发 overlay 时（dsh web --patch ./dsh-plugin/cordis.patch.dev.yml），
 # 插件行按绝对路径解析，见 cordis.patch.dev.yml。
+#
+# 配置：
+#   storageRoot    NexusMemory 存储根（含 storage/）
+#   toolTimeoutMs  单工具执行超时（毫秒）
+#   project        可选：当前项目 id。声明后引导模型用 scope:"project:<pid>"
+#                  检索、用 projects/<pid>/ 前缀沉淀项目知识。
 - insert:
     - id: nexusmemory
       name: nexusmemory-dsh
       config:
         storageRoot: /Users/oziaslyz/Documents/onMymemory
         toolTimeoutMs: 60000
+        # project: my-project   # 取消注释以声明当前项目

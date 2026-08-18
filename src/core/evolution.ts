@@ -2,6 +2,7 @@ import { commitIndexChange, ensureIndexGitRepo } from "./audit.js";
 import { nodeIdToPath, normalizeConnection, normalizeMetadata, readOkfNode, writeOkfNode } from "./okf.js";
 import { detectSimilarNodes, createProposal } from "./proposals.js";
 import { nowIso, randomId, safeNodeIdFromName } from "./ids.js";
+import { scopeSpecOf } from "./scope.js";
 import { withLock } from "./locking.js";
 import { openDatabase, runTransaction, upsertNode, nodeExists, type NexusDatabase } from "../storage/sqlite.js";
 import type { OkfConnection, OkfMetadata, OkfNodeType, RawSource } from "../types/schema.js";
@@ -79,7 +80,7 @@ export function createNode(input: CreateNodeInput, source: MutationSource = {}, 
         asset: input.asset
       });
       const node = { metadata, content: `# ${input.name}\n\n${input.summary.trim()}\n` };
-      const similar = detectSimilarNodes(db, { id, name: input.name, aliases: input.aliases });
+      const similar = detectSimilarNodes(db, { id, name: input.name, aliases: input.aliases }, 0.85, scopeSpecOf(id));
       writeOkfNode(node);
       runTransaction(db, () => upsertNode(db, node));
       for (const match of similar) {

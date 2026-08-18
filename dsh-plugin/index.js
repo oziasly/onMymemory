@@ -15,7 +15,15 @@ export const name = "nexusmemory";
 export const inject = ["tools", "systemPrompt"];
 
 /** 注入 system prompt 的指令段（order 100-199 是工具引导约定区间）。 */
-const MEMORY_GUIDANCE = `## NexusMemory 长期记忆使用规范
+function buildGuidance(projectId) {
+  const scopeLine = projectId
+    ? `当前工作项目是 \`${projectId}\`：
+- 搜索/激活记忆时给 activate_context / search_nodes 传 scope: "project:${projectId}"。
+- 沉淀项目知识时用 projects/${projectId}/ 前缀的节点 id，挂到 projects/${projectId} 锚点。
+- 沉淀跨项目的个人知识（偏好、习惯）时用 user/ 前缀，挂到 user 锚点。`
+    : `未声明当前项目：搜索默认全量（跨所有项目与用户级）；沉淀知识时按内容选择
+projects/<pid>/（项目级，挂到对应项目锚点）或 user/（用户级）前缀。`;
+  return `## NexusMemory 长期记忆使用规范
 
 你连接了一个长期记忆系统 NexusMemory。它沉淀了本项目和本用户的持久知识，
 会随检索使用而增强（共同使用的知识会变强，长期不用的知识会被建议清理）。
@@ -25,6 +33,9 @@ const MEMORY_GUIDANCE = `## NexusMemory 长期记忆使用规范
   核心主题（例如 "黄灯策略"、"DSH 插件"、"产品目标"）。
 - 激活结果中的节点与关系就是你的记忆背景：优先依据其中的事实回答，
   不要凭常识猜测已被记忆覆盖的内容；记忆不足时如实说明。
+
+### 作用域
+${scopeLine}
 
 ### 沉淀新知识（对话中）
 当对话出现以下内容时，用 remember 工具写入记忆：
@@ -41,6 +52,7 @@ statement 用简洁完整的一句话描述事实；能挂到现有锚点时用 
   Windsurf、DSH）检索到，请保持高质量、事实性、可审计。
 - 发现两个节点疑似重复时，用 create_proposal 生成 merge_nodes 提议，由人类裁决；
   用户裁决过"保持独立"的对，系统会自动记住不再重复提示。`;
+}
 
 export function apply(ctx, config = {}) {
   const storageRoot = config.storageRoot ?? process.env.NEXUS_ROOT ?? process.cwd();
@@ -73,7 +85,7 @@ export function apply(ctx, config = {}) {
     const disposeSection = ctx.systemPrompt.section({
       name: "nexusmemory-guidance",
       order: 150,
-      text: MEMORY_GUIDANCE
+      text: buildGuidance(config.project)
     });
     if (typeof disposeSection === "function") disposers.push(disposeSection);
   }

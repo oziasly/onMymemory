@@ -4,6 +4,7 @@ import { ensureStorageDirs } from "../config.js";
 import { commitIndexChange } from "./audit.js";
 import { normalizeText, nowIso, randomId } from "./ids.js";
 import { readOkfNode, writeOkfNode } from "./okf.js";
+import { scopeSql, type ScopeSpec } from "./scope.js";
 import { openDatabase, upsertProposal, type NexusDatabase } from "../storage/sqlite.js";
 import type { Proposal } from "../types/schema.js";
 
@@ -54,9 +55,12 @@ function similarity(a: string, b: string): number {
 export function detectSimilarNodes(
   db: NexusDatabase,
   candidate: { id: string; name: string; aliases?: string[] },
-  threshold = 0.85
+  threshold = 0.85,
+  scope?: ScopeSpec
 ): Array<{ id: string; name: string; score: number; reason: string }> {
-  const rows = db.prepare("SELECT id, name FROM nodes WHERE id <> ?").all(candidate.id) as Array<{ id: string; name: string }>;
+  const scopeFilter = scopeSql(scope);
+  const rows = db.prepare(`SELECT id, name FROM nodes WHERE id <> ? AND ${scopeFilter.clause}`)
+    .all(candidate.id, ...scopeFilter.params) as Array<{ id: string; name: string }>;
   const aliases = candidate.aliases ?? [];
   const matches: Array<{ id: string; name: string; score: number; reason: string }> = [];
   for (const row of rows) {

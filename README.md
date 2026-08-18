@@ -106,6 +106,29 @@ an AI to persist what matters mid-dialogue:
 - Idempotent: re-remembering the same fact reuses the existing node (`reused: true`).
 - CLI: `npm run remember -- "some fact" [type] [name]`.
 
+## Scopes: User-Level vs Project-Level (PRD §12)
+
+Knowledge is organized into planes by node id prefix:
+
+| Plane | id prefix | Purpose |
+|---|---|---|
+| User | `user/` | cross-project personal knowledge (preferences, habits) |
+| Project | `projects/<pid>/` | one project's knowledge; `projects/<pid>` is its hub |
+| Legacy global | (none) | pre-scoping nodes, visible in every scope |
+
+- `search_nodes` / `activate_context` accept an optional `scope` (`"user"` or
+  `"project:<pid>"`); default searches everything.
+- Cross-plane edges bridge planes: activating a project scope pulls in `user/`
+  nodes connected by edges.
+- Similarity detection is per-scope (no cross-plane merge proposals).
+
+```bash
+npm run search-nodes -- "插件" 10                          # all planes
+npm run search-nodes -- "插件" 10 "user"                   # user plane only
+npm run search-nodes -- "插件" 10 "project:nexusmemory"    # one project
+npm run activate-context -- "插件" 5000 "project:nexusmemory"
+```
+
 ## DeepSeek Harness Plugin
 
 `dsh-plugin/` turns NexusMemory into a native DeepSeek Harness plugin: all MCP tools are

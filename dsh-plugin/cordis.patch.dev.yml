@@ -4,9 +4,11 @@
 #   dsh web --patch /Users/oziaslyz/Documents/onMymemory/dsh-plugin/cordis.patch.dev.yml
 #
 # 开发模式下插件行按绝对路径解析（不会经过 pnpm 安装）。
+# project 字段可选：声明后引导模型用 scope:"project:<pid>" 检索项目知识。
 - insert:
     - id: nexusmemory
       name: /Users/oziaslyz/Documents/onMymemory/dsh-plugin/index.js
       config:
         storageRoot: /Users/oziaslyz/Documents/onMymemory
         toolTimeoutMs: 60000
+        # project: my-project   # 取消注释以声明当前项目

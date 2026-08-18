@@ -6,9 +6,10 @@ runCli(() => {
   const args = positionalArgs();
   const query = requiredArg(args, 0, "query");
   const tokenBudget = optionalNumber(args[1], 5000);
+  const scope = args[2] as "user" | `project:${string}` | undefined;
   const db = openDatabase();
   try {
-    return activateContext(db, query, tokenBudget);
+    return activateContext(db, query, tokenBudget, { client: "cli", session: "cli_session" }, scope);
   } finally {
     db.close();
   }
