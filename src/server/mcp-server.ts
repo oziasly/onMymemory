@@ -4,12 +4,16 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { ensureStorageDirs } from "../config.js";
 import { ensureIndexGitRepo } from "../core/audit.js";
 import { openDatabase } from "../storage/sqlite.js";
-import { dispatchTool, toolDefinitions } from "./tools.js";
+import { dispatchTool, getToolDefinitions, type ToolMode } from "./tools.js";
 
 async function main(): Promise<void> {
   ensureStorageDirs();
   ensureIndexGitRepo();
   openDatabase().close();
+
+  // NEXUS_TOOL_MODE=facade (default) registers 6 slim tools to keep the
+  // model's context window small; NEXUS_TOOL_MODE=full registers all 21.
+  const mode: ToolMode = process.env.NEXUS_TOOL_MODE === "full" ? "full" : "facade";
 
   const server = new Server(
     {
@@ -24,7 +28,7 @@ async function main(): Promise<void> {
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [...toolDefinitions]
+    tools: [...getToolDefinitions(mode)]
   }));
 
   server.setRequestHandler(CallToolRequestSchema, async (request) => {

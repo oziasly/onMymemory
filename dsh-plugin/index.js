@@ -10,6 +10,7 @@
  *    （remember）——半自动的记忆闭环。
  */
 import { dispatchTool, toolDefinitions } from "../dist/src/server/tools.js";
+import { facadeToolDefinitions } from "../dist/src/server/facade.js";
 
 export const name = "nexusmemory";
 export const inject = ["tools", "systemPrompt"];
@@ -61,7 +62,12 @@ export function apply(ctx, config = {}) {
   }
 
   const disposers = [];
-  for (const def of toolDefinitions) {
+  // mode: "facade" (default) registers 6 slim tools to keep the context window
+  // small; "full" registers all 21.
+  const defs = config.mode === "full"
+    ? toolDefinitions
+    : facadeToolDefinitions;
+  for (const def of defs) {
     const disposer = ctx.tools.register({
       name: def.name,
       description: def.description,
@@ -103,5 +109,5 @@ export function apply(ctx, config = {}) {
     };
   });
 
-  ctx.logger?.info?.(`[nexusmemory] registered ${toolDefinitions.length} tools + memory guidance (storage: ${storageRoot})`);
+  ctx.logger?.info?.(`[nexusmemory] registered ${defs.length} tools (${config.mode === "full" ? "full" : "facade"}) + memory guidance (storage: ${storageRoot})`);
 }

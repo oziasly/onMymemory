@@ -64,6 +64,7 @@ agent.cordis.yml`，或 `$DSH_HOME/.agent-presets/<id>/agent.cordis.yml`）每�
 | `storageRoot` | `NEXUS_ROOT` 或 dsh 工作目录 | NexusMemory 存储根（含 `storage/`） |
 | `toolTimeoutMs` | 60000 | 单工具执行超时（毫秒） |
 | `project` | 无 | 当前项目 id（如 `nexusmemory`）。声明后引导模型用 `scope: "project:<pid>"` 检索、用 `projects/<pid>/` 前缀沉淀项目知识 |
+| `mode` | `facade` | 工具注册模式。`facade`（默认）只注册 6 个精简门面工具（`nexus_query`/`nexus_remember`/`nexus_write`/`nexus_review`/`nexus_ingest`/`nexus_maintain`），降低模型上下文占用约 32%；`full` 注册全部 21 个 |
 
 ## 作用域（用户级 / 项目级）
 

@@ -7,6 +7,7 @@ import { readOkfNode } from "../core/okf.js";
 import { createProposal, decideProposal, listProposals } from "../core/proposals.js";
 import { rebuildIndex, validateIndex } from "../core/rebuild-index.js";
 import { searchNodes, getEdgesForNodes } from "../core/graph.js";
+import { facadeDispatch, facadeToolDefinitions } from "./facade.js";
 import { type ScopeSpec } from "../core/scope.js";
 import { openDatabase, type NexusDatabase } from "../storage/sqlite.js";
 
@@ -245,9 +246,23 @@ function toLosslessJson(value: unknown): unknown {
   ));
 }
 
+export type ToolMode = "full" | "facade";
+
+/**
+ * Tool list to register, depending on the desired context footprint.
+ * "full" exposes all 21 tools; "facade" exposes 6 slim entry points whose
+ * `action` field dispatches to the same implementations.
+ */
+export function getToolDefinitions(mode: ToolMode): ReadonlyArray<{ name: string; description: string; inputSchema: Record<string, unknown> }> {
+  return mode === "facade" ? facadeToolDefinitions as unknown as typeof toolDefinitions : toolDefinitions;
+}
+
 export async function dispatchTool(name: string, args: Record<string, unknown> = {}): Promise<unknown> {
   const db = openDatabase();
   try {
+    if (facadeToolDefinitions.some((tool) => tool.name === name)) {
+      return toLosslessJson(facadeDispatch(name, args, db));
+    }
     return toLosslessJson(dispatchCore(name, args, db));
   } finally {
     db.close();

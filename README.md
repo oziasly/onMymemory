@@ -172,6 +172,26 @@ Expose it to an MCP client as a stdio server command:
 }
 ```
 
+### Tool modes: slim facade (default) vs full
+
+To keep the model's context window small, the server registers **6 facade
+tools by default** (`NEXUS_TOOL_MODE=facade`); set `NEXUS_TOOL_MODE=full` to
+register all 21:
+
+| Facade tool | `action` values |
+|---|---|
+| `nexus_query` | `search` \| `get` \| `activate` |
+| `nexus_remember` | — (settle a fact) |
+| `nexus_write` | `create_node` \| `update_node` \| `add_relation` \| `create_anchor` |
+| `nexus_review` | `list` \| `decide` \| `create` \| `lint_decay` \| `suggest_anchors` \| `events` |
+| `nexus_ingest` | `enqueue` \| `get_job` \| `run_job` \| `retry` |
+| `nexus_maintain` | `rebuild` \| `validate` \| `inspect_locks` |
+
+Measured footprint: 6 tools ≈ 68% of the 21-tool definition size, and the
+model only has to pick among 6 names instead of 21. The DSH plugin honours the
+same `mode` config (`facade` default, `full` to opt out).
+
+
 ### Cursor
 
 Add NexusMemory as a local stdio MCP server in Cursor's MCP settings:
