@@ -1,5 +1,6 @@
 import { readOkfNode } from "./okf.js";
 import { expandSubgraph, getNodeRecord, searchNodes } from "./graph.js";
+import { applyActivationFeedback } from "./feedback.js";
 import { readRawSnippet } from "../storage/raw-store.js";
 import type { ActivatedContext, ContextNode } from "../types/schema.js";
 import type { NexusDatabase } from "../storage/sqlite.js";
@@ -14,7 +15,12 @@ function nodeScore(seedIds: Set<string>, nodeId: string, content: string): numbe
   return score;
 }
 
-export function activateContext(db: NexusDatabase, query: string, tokenBudget = 5000): ActivatedContext {
+export function activateContext(
+  db: NexusDatabase,
+  query: string,
+  tokenBudget = 5000,
+  source: { client?: string; session?: string } = {}
+): ActivatedContext {
   const candidates = searchNodes(db, query, 8);
   const seedIds = candidates.map((candidate) => candidate.id);
   const seedSet = new Set(seedIds);
@@ -61,6 +67,17 @@ export function activateContext(db: NexusDatabase, query: string, tokenBudget = 
     if (estimated >= tokenBudget) break;
   }
 
+  const feedback = applyActivationFeedback(
+    db,
+    query,
+    seedIds,
+    selected.map((node) => node.id),
+    subgraph.edges,
+    source,
+    tokenBudget,
+    estimated
+  );
+
   return {
     query,
     token_budget: tokenBudget,
@@ -69,6 +86,7 @@ export function activateContext(db: NexusDatabase, query: string, tokenBudget = 
     nodes: selected,
     edges: subgraph.edges,
     context,
-    pruned_nodes: Math.max(0, ranked.length - selected.length)
+    pruned_nodes: Math.max(0, ranked.length - selected.length),
+    feedback
   };
 }

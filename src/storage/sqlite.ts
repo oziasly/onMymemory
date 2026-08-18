@@ -116,6 +116,25 @@ CREATE TABLE IF NOT EXISTS locks (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS activation_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    query TEXT NOT NULL,
+    client TEXT,
+    session TEXT,
+    seed_node_ids TEXT NOT NULL,
+    activated_node_ids TEXT NOT NULL,
+    token_budget INTEGER,
+    estimated_tokens INTEGER,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS suppressed_pairs (
+    left_node TEXT NOT NULL,
+    right_node TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (left_node, right_node)
+);
+
 CREATE INDEX IF NOT EXISTS idx_nodes_name ON nodes(name);
 CREATE INDEX IF NOT EXISTS idx_nodes_type ON nodes(type);
 CREATE INDEX IF NOT EXISTS idx_edges_source ON edges(source);
@@ -125,6 +144,7 @@ CREATE INDEX IF NOT EXISTS idx_aliases_normalized ON aliases(normalized_alias);
 CREATE INDEX IF NOT EXISTS idx_raw_sources_sha ON raw_sources(sha256);
 CREATE INDEX IF NOT EXISTS idx_ingest_jobs_status ON ingest_jobs(status);
 CREATE INDEX IF NOT EXISTS idx_locks_expires ON locks(expires_at);
+CREATE INDEX IF NOT EXISTS idx_activation_events_created ON activation_events(created_at);
 `);
 
   const ftsExists = db

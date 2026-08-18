@@ -1,5 +1,17 @@
 # NexusMemory TODO
 
+## Done（本轮）
+
+- 检索反馈闭环（PRD §3.4.2/§3.5.4/§5.3/§7.3）：
+  - `activate_context` 写回 `last_activated_at`；共同激活边 `weight += 0.05`（OKF + SQLite + Git 一次 commit）。
+  - `activation_events` 表记录每次激活（审计 + 共现挖掘原料）。
+  - `lint-retrieval decay` / MCP `lint_decay`：低置信度 / 长期未激活 / 无 evidence 边 → `decay_review` 提议（`contradict` 不衰减，pending 去重）。
+  - `lint-retrieval anchors` / MCP `suggest_anchors`：高频共现节点对 → `suggest_anchor` 提议（跳过已有共享 hub / 已有 pending）。
+  - `keep_independent` 裁决持久化到 `suppressed_pairs`，相似检测不再提示被裁决的对。
+  - 新增 MCP 工具 `create_proposal` / `lint_decay` / `suggest_anchors` / `list_activation_events`（共 20 个）。
+  - 修复 `expandSubgraph` 重复边、`package.json` `bin` 路径错误。
+- DeepSeek Harness 插件适配：`dsh-plugin/`（bundle + `--patch` dev overlay），20 个工具原生注册，复用编译产物、无子进程。
+
 ## P1: Replace Provider Stubs With Real Capabilities
 
 - Add a PDF text extraction provider.

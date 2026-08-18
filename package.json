@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Local-first dialogue-driven semantic context engine.",
   "bin": {
-    "nexusmemory": "./dist/server/mcp-server.js"
+    "nexusmemory": "./dist/src/server/mcp-server.js"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
@@ -19,7 +19,8 @@
     "search-nodes": "node --import tsx src/cli/search-nodes.ts",
     "activate-context": "node --import tsx src/cli/activate-context.ts",
     "list-proposals": "node --import tsx src/cli/list-proposals.ts",
-    "decide-proposal": "node --import tsx src/cli/decide-proposal.ts"
+    "decide-proposal": "node --import tsx src/cli/decide-proposal.ts",
+    "lint-retrieval": "node --import tsx src/cli/lint-retrieval.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.13.0",

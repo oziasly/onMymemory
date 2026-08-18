@@ -1,0 +1,12 @@
+# NexusMemory × DSH —— 开发 overlay（--patch）
+#
+# 用法：
+#   dsh web --patch /Users/oziaslyz/Documents/onMymemory/dsh-plugin/cordis.patch.dev.yml
+#
+# 开发模式下插件行按绝对路径解析（不会经过 pnpm 安装）。
+- insert:
+    - id: nexusmemory
+      name: /Users/oziaslyz/Documents/onMymemory/dsh-plugin/index.js
+      config:
+        storageRoot: /Users/oziaslyz/Documents/onMymemory
+        toolTimeoutMs: 60000

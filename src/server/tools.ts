@@ -1,9 +1,10 @@
 import { activateContext } from "../core/context-activation.js";
 import { createAnchor, createNode, updateNode, addRelation } from "../core/evolution.js";
 import { enqueueIngest, getIngestJob, retryFailedJobs, runIngestJob } from "../core/ingest.js";
+import { generateAnchorProposals, generateDecayProposals, listActivationEvents } from "../core/feedback.js";
 import { inspectLocks } from "../core/locking.js";
 import { readOkfNode } from "../core/okf.js";
-import { decideProposal, listProposals } from "../core/proposals.js";
+import { createProposal, decideProposal, listProposals } from "../core/proposals.js";
 import { rebuildIndex, validateIndex } from "../core/rebuild-index.js";
 import { searchNodes, getEdgesForNodes } from "../core/graph.js";
 import { openDatabase } from "../storage/sqlite.js";
@@ -140,6 +141,46 @@ export const toolDefinitions = [
     }
   },
   {
+    name: "create_proposal",
+    description: "Create a human review proposal.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        type: { type: "string" },
+        payload: { type: "object" }
+      },
+      required: ["type", "payload"]
+    }
+  },
+  {
+    name: "lint_decay",
+    description: "Scan for low-confidence or long-inactive edges and raise decay_review proposals.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        inactive_days: { type: "number" },
+        low_confidence: { type: "number" },
+        very_low_confidence: { type: "number" }
+      }
+    }
+  },
+  {
+    name: "suggest_anchors",
+    description: "Detect repeatedly co-activated node pairs and raise suggest_anchor proposals.",
+    inputSchema: {
+      type: "object",
+      properties: { min_cooccurrence: { type: "number" } }
+    }
+  },
+  {
+    name: "list_activation_events",
+    description: "List recent retrieval activation events (audit of the feedback loop).",
+    inputSchema: {
+      type: "object",
+      properties: { limit: { type: "number" } }
+    }
+  },
+  {
     name: "decide_proposal",
     description: "Apply a human decision to a proposal.",
     inputSchema: {
@@ -184,7 +225,7 @@ export async function dispatchTool(name: string, args: Record<string, unknown> =
         return { ...node, edges: getEdgesForNodes(db, [String(args.id)]) };
       }
       case "activate_context":
-        return activateContext(db, String(args.query), Number(args.token_budget ?? 5000));
+        return activateContext(db, String(args.query), Number(args.token_budget ?? 5000), { client: "mcp", session: "mcp_session" });
       case "enqueue_ingest":
         return enqueueIngest(String(args.raw_path), String(args.source_client ?? "mcp"), db);
       case "get_ingest_job":
@@ -208,8 +249,22 @@ export async function dispatchTool(name: string, args: Record<string, unknown> =
         return createAnchor(args as Parameters<typeof createAnchor>[0], { client: "mcp", session: "mcp_session" }, db);
       case "list_proposals":
         return listProposals(args.status ? String(args.status) : undefined, db);
+      case "create_proposal":
+        return createProposal(String(args.type), (args.payload ?? {}) as Record<string, unknown>, db);
       case "decide_proposal":
         return decideProposal(String(args.id), String(args.action), db);
+      case "lint_decay":
+        return generateDecayProposals(db, {
+          inactiveDays: args.inactive_days !== undefined ? Number(args.inactive_days) : undefined,
+          lowConfidence: args.low_confidence !== undefined ? Number(args.low_confidence) : undefined,
+          veryLowConfidence: args.very_low_confidence !== undefined ? Number(args.very_low_confidence) : undefined
+        });
+      case "suggest_anchors":
+        return generateAnchorProposals(db, {
+          minCooccurrence: args.min_cooccurrence !== undefined ? Number(args.min_cooccurrence) : undefined
+        });
+      case "list_activation_events":
+        return listActivationEvents(db, args.limit !== undefined ? Number(args.limit) : 50);
       case "rebuild_index":
         return rebuildIndex(db);
       case "validate_index":

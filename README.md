@@ -62,6 +62,14 @@ npm run search-nodes -- "yellow light" 10
 npm run activate-context -- "yellow light policy" 5000
 ```
 
+Audit the retrieval feedback loop (PRD §3.4.2/§3.5.4/§5.3/§7.3):
+
+```bash
+npm run lint-retrieval -- decay      # raise decay_review proposals for stale edges
+npm run lint-retrieval -- anchors    # raise suggest_anchor proposals for co-activated pairs
+npm run lint-retrieval -- events     # list recent activation events
+```
+
 Review proposals:
 
 ```bash
@@ -69,6 +77,41 @@ npm run list-proposals
 npm run list-proposals -- pending
 npm run decide-proposal -- <proposal_id> alias_absorb
 ```
+
+## Retrieval Feedback Loop
+
+Every `activate_context` call leaves a trace that makes the memory richer over time:
+
+- Edges that entered the context package get `last_activated_at` refreshed (PRD §5.3).
+- Edges whose both endpoints were co-activated gain `weight += 0.05` (Hebbian-style, capped at 1).
+- Each activation is recorded in `activation_events` (SQLite), the raw material for co-occurrence mining.
+- `lint-retrieval decay` raises `decay_review` proposals for low-confidence / long-inactive / evidence-less edges (`contradict` edges are never auto-decayed).
+- `lint-retrieval anchors` raises `suggest_anchor` proposals for node pairs repeatedly activated together.
+- A human `keep_independent` ruling is persisted (`suppressed_pairs`) so similarity detection stops nagging about that pair.
+
+MCP tools: `create_proposal`, `lint_decay`, `suggest_anchors`, `list_activation_events`.
+
+## DeepSeek Harness Plugin
+
+`dsh-plugin/` turns NexusMemory into a native DeepSeek Harness plugin: all 20 MCP tools are
+registered on `ctx.tools` (no `mcp__` prefix) by reusing the compiled `dist/src/server/tools.js`
+— no subprocess, shared storage.
+
+Development overlay (no pnpm needed):
+
+```bash
+npm run build
+dsh web --patch /Users/oziaslyz/Documents/onMymemory/dsh-plugin/cordis.patch.dev.yml
+```
+
+Installable bundle (needs pnpm):
+
+```bash
+dsh plugin --profile web add /Users/oziaslyz/Documents/onMymemory/dsh-plugin
+```
+
+Plugin config: `storageRoot` (defaults to `NEXUS_ROOT` or the dsh working directory) and
+`toolTimeoutMs` (default 60000).
 
 ## MCP Server
 

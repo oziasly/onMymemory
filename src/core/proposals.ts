@@ -11,6 +11,24 @@ function proposalPath(id: string): string {
   return path.join(ensureStorageDirs().proposalsDir, `${id}.json`);
 }
 
+function pairKey(left: string, right: string): string {
+  return [left, right].sort().join("\u0000");
+}
+
+/** Persist a human "keep independent" ruling so similarity detection stops nagging. */
+export function recordSuppressedPair(db: NexusDatabase, left: string, right: string): void {
+  const [a, b] = [left, right].sort();
+  db.prepare(`
+INSERT OR IGNORE INTO suppressed_pairs (left_node, right_node)
+VALUES (?, ?)
+`).run(a, b);
+}
+
+export function isSuppressedPair(db: NexusDatabase, left: string, right: string): boolean {
+  const [a, b] = [left, right].sort();
+  return Boolean(db.prepare("SELECT 1 FROM suppressed_pairs WHERE left_node = ? AND right_node = ?").get(a, b));
+}
+
 function levenshtein(a: string, b: string): number {
   const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);
   for (let j = 1; j <= b.length; j += 1) dp[0][j] = j;
@@ -42,6 +60,7 @@ export function detectSimilarNodes(
   const aliases = candidate.aliases ?? [];
   const matches: Array<{ id: string; name: string; score: number; reason: string }> = [];
   for (const row of rows) {
+    if (isSuppressedPair(db, candidate.id, row.id)) continue;
     const score = Math.max(similarity(candidate.name, row.name), ...aliases.map((alias) => similarity(alias, row.name)), 0);
     if (score >= threshold) {
       matches.push({ ...row, score, reason: "name_similarity" });
@@ -98,6 +117,9 @@ export function decideProposal(id: string, action: string, db: NexusDatabase = o
   };
 
   if (action === "keep_independent") {
+    const left = String(proposal.payload.source_id ?? proposal.payload.new_id ?? "");
+    const right = String(proposal.payload.target_id ?? proposal.payload.existing_id ?? "");
+    if (left && right) recordSuppressedPair(db, left, right);
     return markProposal(db, proposal, "rejected");
   }
 

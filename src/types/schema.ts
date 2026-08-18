@@ -102,6 +102,15 @@ export type ContextNode = {
   reason: string;
 };
 
+export type ActivationFeedbackResult = {
+  applied: boolean;
+  edges_updated: number;
+  edges_strengthened: number;
+  event_id?: number;
+  commit?: { committed: boolean; hash?: string; message: string };
+  error?: string;
+};
+
 export type ActivatedContext = {
   query: string;
   token_budget: number;
@@ -111,6 +120,19 @@ export type ActivatedContext = {
   edges: GraphEdge[];
   context: string;
   pruned_nodes: number;
+  feedback?: ActivationFeedbackResult;
+};
+
+export type ActivationEvent = {
+  id?: number;
+  query: string;
+  client?: string;
+  session?: string;
+  seed_node_ids: string[];
+  activated_node_ids: string[];
+  token_budget?: number;
+  estimated_tokens?: number;
+  created_at?: string;
 };
 
 export type ProposalStatus = "pending" | "approved" | "rejected" | "applied";

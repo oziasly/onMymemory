@@ -3,6 +3,8 @@ dist/
 coverage/
 .DS_Store
 storage/nexus.db
+storage/nexus.db-shm
+storage/nexus.db-wal
 storage/ingest/*
 storage/assets/*
 storage/proposals/*

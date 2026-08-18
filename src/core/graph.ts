@@ -107,6 +107,7 @@ export function expandSubgraph(
   const seen = new Set<string>();
   const queue: Array<{ id: string; depth: number }> = seedIds.map((id) => ({ id, depth: 0 }));
   const edges: GraphEdge[] = [];
+  const edgeKeys = new Set<string>();
 
   while (queue.length > 0 && seen.size < maxNodes) {
     const current = queue.shift();
@@ -132,6 +133,9 @@ LIMIT 20
 `).all(current.id, current.id) as EdgeRow[];
 
     for (const row of rows) {
+      const edgeKey = `${row.source}\u0000${row.target}\u0000${row.relation_type}`;
+      if (edgeKeys.has(edgeKey)) continue;
+      edgeKeys.add(edgeKey);
       edges.push(row);
       const next = row.source === current.id ? row.target : row.source;
       if (!seen.has(next) && seen.size + queue.length < maxNodes) {

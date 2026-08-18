@@ -1,0 +1,12 @@
+# NexusMemory × DSH —— bundle 补丁层
+#
+# 作为 bundle 安装时（dsh plugin --profile web add ./dsh-plugin），插件行按包名
+# 解析：name 必须是包名 nexusmemory-dsh。
+# 作为开发 overlay 时（dsh web --patch ./dsh-plugin/cordis.patch.dev.yml），
+# 插件行按绝对路径解析，见 cordis.patch.dev.yml。
+- insert:
+    - id: nexusmemory
+      name: nexusmemory-dsh
+      config:
+        storageRoot: /Users/oziaslyz/Documents/onMymemory
+        toolTimeoutMs: 60000
