@@ -187,3 +187,59 @@ export function createAnchor(
   }
   return { id, children: input.child_node_ids };
 }
+
+export type RememberInput = {
+  /** The fact to settle into the index, in natural language. Required. */
+  statement: string;
+  /** Node type. Defaults to "claim". */
+  type?: OkfNodeType;
+  /** Optional explicit node name; auto-derived from the statement when omitted. */
+  name?: string;
+  aliases?: string[];
+  parent_hubs?: string[];
+  connections?: OkfConnection[];
+  raw_sources?: RawSource[];
+  /** Optional note on why this is being remembered (goes into the audit record). */
+  reason?: string;
+};
+
+/** Derive a short human-readable name from the first sentence of a statement. */
+export function statementToName(statement: string, maxChars = 48): string {
+  const firstSentence = statement.split(/[。.!?！？\n]/)[0]?.trim() ?? statement;
+  const trimmed = firstSentence.trim();
+  if (!trimmed) return statement.trim().slice(0, maxChars) || "Remembered fact";
+  return trimmed.length > maxChars ? `${trimmed.slice(0, maxChars)}…` : trimmed;
+}
+
+/**
+ * Dialogue-driven memory entry point (PRD §3.3): settle a fact from
+ * conversation into the index as an OKF node. A thin, conversation-friendly
+ * wrapper over the full write pipeline — mutation queue, file lock, similarity
+ * detection (merge proposals), SQLite sync, and one Git commit.
+ *
+ * Idempotent: remembering the exact same fact twice (same auto-derived id)
+ * reuses the existing node instead of overwriting it.
+ */
+export function remember(
+  input: RememberInput,
+  source: MutationSource = {},
+  db: NexusDatabase = openDatabase()
+): { id: string; path: string; similar_proposals: number; reused?: boolean } {
+  const statement = input.statement.trim();
+  if (!statement) throw new Error("remember requires a non-empty statement");
+  const type = input.type ?? "claim";
+  const name = input.name?.trim() || statementToName(statement);
+  const id = safeNodeIdFromName(name, type.replace("/", "_"));
+  if (nodeExists(db, id)) {
+    return { id, path: nodeIdToPath(id), similar_proposals: 0, reused: true };
+  }
+  return createNode({
+    type,
+    name,
+    summary: statement,
+    aliases: input.aliases,
+    parent_hubs: input.parent_hubs,
+    connections: input.connections,
+    raw_sources: input.raw_sources
+  }, { ...source, reason: input.reason ?? source.reason }, db);
+}

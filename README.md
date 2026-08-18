@@ -91,9 +91,24 @@ Every `activate_context` call leaves a trace that makes the memory richer over t
 
 MCP tools: `create_proposal`, `lint_decay`, `suggest_anchors`, `list_activation_events`.
 
+## Dialogue-Driven Memory (`remember`)
+
+Settle a fact from conversation into the index (PRD §3.3) — the natural way for
+an AI to persist what matters mid-dialogue:
+
+```json
+{ "statement": "黄灯是红灯前的过渡信号，车辆应减速准备停止。", "type": "claim", "parent_hubs": ["projects/nexusmemory"] }
+```
+
+- Node name is auto-derived from the first sentence (or pass `name` explicitly).
+- Full write pipeline: mutation queue, file lock, similarity detection (merge
+  proposals), SQLite sync, one Git commit.
+- Idempotent: re-remembering the same fact reuses the existing node (`reused: true`).
+- CLI: `npm run remember -- "some fact" [type] [name]`.
+
 ## DeepSeek Harness Plugin
 
-`dsh-plugin/` turns NexusMemory into a native DeepSeek Harness plugin: all 20 MCP tools are
+`dsh-plugin/` turns NexusMemory into a native DeepSeek Harness plugin: all MCP tools are
 registered on `ctx.tools` (no `mcp__` prefix) by reusing the compiled `dist/src/server/tools.js`
 — no subprocess, shared storage.
 

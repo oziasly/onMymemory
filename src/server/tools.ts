@@ -1,5 +1,5 @@
 import { activateContext } from "../core/context-activation.js";
-import { createAnchor, createNode, updateNode, addRelation } from "../core/evolution.js";
+import { createAnchor, createNode, remember, updateNode, addRelation } from "../core/evolution.js";
 import { enqueueIngest, getIngestJob, retryFailedJobs, runIngestJob } from "../core/ingest.js";
 import { generateAnchorProposals, generateDecayProposals, listActivationEvents } from "../core/feedback.js";
 import { inspectLocks } from "../core/locking.js";
@@ -89,6 +89,24 @@ export const toolDefinitions = [
         raw_sources: { type: "array" }
       },
       required: ["type", "name", "summary"]
+    }
+  },
+  {
+    name: "remember",
+    description: "Settle a fact from conversation into the knowledge index (dialogue-driven memory, PRD §3.3).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        statement: { type: "string" },
+        type: { type: "string" },
+        name: { type: "string" },
+        aliases: { type: "array", items: { type: "string" } },
+        parent_hubs: { type: "array", items: { type: "string" } },
+        connections: { type: "array" },
+        raw_sources: { type: "array" },
+        reason: { type: "string" }
+      },
+      required: ["statement"]
     }
   },
   {
@@ -234,6 +252,8 @@ export async function dispatchTool(name: string, args: Record<string, unknown> =
         return runIngestJob(String(args.job_id), db);
       case "create_node":
         return createNode(args as Parameters<typeof createNode>[0], { client: "mcp", session: "mcp_session" }, db);
+      case "remember":
+        return remember(args as Parameters<typeof remember>[0], { client: "mcp", session: "mcp_session" }, db);
       case "update_node":
         return updateNode(String(args.id), args.patch as Parameters<typeof updateNode>[1], { client: "mcp", session: "mcp_session" }, db);
       case "add_relation":

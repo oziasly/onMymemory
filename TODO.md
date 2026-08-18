@@ -2,6 +2,10 @@
 
 ## Done（本轮）
 
+- `remember` 对话沉淀工具（PRD §3.3）：AI 在对话中一句话把事实沉淀为
+  claim/decision/concept 节点，自动生成节点名，幂等复用，走完整写入管线
+  （mutation 队列 + 锁 + 相似检测 + Git 审计）。MCP 工具 `remember` + CLI
+  `npm run remember`。共 21 个 MCP 工具。
 - 检索反馈闭环（PRD §3.4.2/§3.5.4/§5.3/§7.3）：
   - `activate_context` 写回 `last_activated_at`；共同激活边 `weight += 0.05`（OKF + SQLite + Git 一次 commit）。
   - `activation_events` 表记录每次激活（审计 + 共现挖掘原料）。
