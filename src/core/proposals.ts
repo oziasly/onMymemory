@@ -3,10 +3,10 @@ import path from "node:path";
 import { ensureStorageDirs } from "../config.js";
 import { commitIndexChange } from "./audit.js";
 import { normalizeText, nowIso, randomId } from "./ids.js";
-import { readOkfNode, writeOkfNode } from "./okf.js";
+import { listOkfFiles, nodeIdToPath, readOkfNode, writeOkfNode } from "./okf.js";
 import { scopeSql, type ScopeSpec } from "./scope.js";
-import { openDatabase, upsertProposal, type NexusDatabase } from "../storage/sqlite.js";
-import type { Proposal } from "../types/schema.js";
+import { nodeExists, openDatabase, runTransaction, upsertNode, upsertProposal, type NexusDatabase } from "../storage/sqlite.js";
+import type { OkfConnection, Proposal } from "../types/schema.js";
 
 function proposalPath(id: string): string {
   return path.join(ensureStorageDirs().proposalsDir, `${id}.json`);
@@ -108,6 +108,124 @@ function markProposal(db: NexusDatabase, proposal: Proposal, status: Proposal["s
   return updated;
 }
 
+export type MergeResult = {
+  merged: string;
+  into: string;
+  edges_rewritten: number;
+  source_deleted: boolean;
+};
+
+/**
+ * Fully merge `sourceId` into `targetId` (PRD §3.6.3 "一键准许"):
+ *
+ * 1. Merge source content, aliases, raw sources and outgoing connections into
+ *    target (deduplicated).
+ * 2. Rewrite every inbound edge across the whole index: other nodes'
+ *    connections and parent_hubs pointing at source now point at target.
+ * 3. Delete the source node from OKF + SQLite (edges/aliases/FTS cascade),
+ *    keep `sourceId` as an alias on target for traceability.
+ * 4. One Git commit covers the whole merge.
+ */
+export function mergeNodes(
+  db: NexusDatabase,
+  sourceId: string,
+  targetId: string,
+  reason = ""
+): MergeResult {
+  if (!sourceId || !targetId) throw new Error("mergeNodes requires source_id and target_id");
+  if (sourceId === targetId) throw new Error(`Cannot merge a node into itself: ${sourceId}`);
+  if (!nodeExists(db, sourceId)) throw new Error(`Source node does not exist: ${sourceId}`);
+  if (!nodeExists(db, targetId)) throw new Error(`Target node does not exist: ${targetId}`);
+
+  const source = readOkfNode(sourceId);
+  const target = readOkfNode(targetId);
+  const sourcePath = nodeIdToPath(sourceId);
+  let edgesRewritten = 0;
+  const touched = new Set<string>([targetId]);
+
+  // 1. Merge source metadata + content into target (deduplicated).
+  for (const alias of [sourceId, ...source.metadata.aliases]) {
+    if (!target.metadata.aliases.includes(alias)) target.metadata.aliases.push(alias);
+  }
+  for (const raw of source.metadata.raw_sources) {
+    if (!target.metadata.raw_sources.some((r) => r.path === raw.path && r.sha256 === raw.sha256)) {
+      target.metadata.raw_sources.push(raw);
+    }
+  }
+  for (const connection of source.metadata.connections) {
+    if (!target.metadata.connections.some((c) => c.target === connection.target && c.relation === connection.relation)) {
+      target.metadata.connections.push(connection);
+    }
+  }
+  const sourceBody = source.content.replace(/^# .+\n?/, "").trim();
+  if (sourceBody && !target.content.includes(sourceBody.slice(0, 60))) {
+    const header = `## 合并自 ${sourceId}${reason ? `（${reason}）` : ""}`;
+    target.content = `${target.content.trim()}\n\n${header}\n\n${sourceBody}\n`;
+  }
+  target.metadata.updated_at = nowIso();
+
+  // 2. Rewrite inbound edges across every OKF file (skip source itself).
+  for (const file of listOkfFiles()) {
+    let node: ReturnType<typeof readOkfNode>;
+    try {
+      node = readOkfNode(file);
+    } catch {
+      continue; // parse errors are reported by validate_index
+    }
+    if (node.metadata.id === sourceId) continue;
+    const before = JSON.stringify(node.metadata);
+    const rewrittenConnections: OkfConnection[] = [];
+    for (const connection of node.metadata.connections) {
+      if (connection.target !== sourceId) {
+        rewrittenConnections.push(connection);
+        continue;
+      }
+      edgesRewritten += 1;
+      // Avoid creating a duplicate edge if this node already points at target
+      // with the same relation.
+      const already = node.metadata.connections.some(
+        (c) => c !== connection && c.target === targetId && c.relation === connection.relation
+      );
+      if (!already) rewrittenConnections.push({ ...connection, target: targetId, updated_at: nowIso() });
+    }
+    node.metadata.connections = rewrittenConnections;
+    node.metadata.parent_hubs = node.metadata.parent_hubs.map((hub) => {
+      if (hub !== sourceId) return hub;
+      edgesRewritten += 1;
+      return targetId;
+    });
+    if (JSON.stringify(node.metadata) !== before) {
+      node.metadata.updated_at = nowIso();
+      writeOkfNode(node);
+      touched.add(node.metadata.id);
+    }
+  }
+
+  // 3. Persist: target + all rewritten nodes, then delete source.
+  writeOkfNode(target);
+  runTransaction(db, () => {
+    for (const id of touched) {
+      if (id === sourceId) continue;
+      upsertNode(db, readOkfNode(id));
+    }
+    db.prepare("DELETE FROM node_fts WHERE id = ?").run(sourceId);
+    db.prepare("DELETE FROM assets WHERE okf_node_id = ?").run(sourceId);
+    db.prepare("DELETE FROM nodes WHERE id = ?").run(sourceId);
+  });
+
+  // 4. Delete the source OKF file and commit everything at once.
+  let sourceDeleted = false;
+  try {
+    fs.unlinkSync(sourcePath);
+    sourceDeleted = true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+  }
+  commitIndexChange(`feat(index): merge ${sourceId} into ${targetId}${reason ? ` (${reason})` : ""}`);
+
+  return { merged: sourceId, into: targetId, edges_rewritten: edgesRewritten, source_deleted: sourceDeleted };
+}
+
 export function decideProposal(id: string, action: string, db: NexusDatabase = openDatabase()): Proposal {
   const row = db.prepare("SELECT * FROM proposals WHERE id = ?").get(id) as Record<string, unknown> | undefined;
   if (!row) throw new Error(`Proposal not found: ${id}`);
@@ -145,11 +263,7 @@ export function decideProposal(id: string, action: string, db: NexusDatabase = o
     const sourceId = String(proposal.payload.source_id ?? proposal.payload.new_id ?? "");
     const targetId = String(proposal.payload.target_id ?? proposal.payload.existing_id ?? "");
     if (!sourceId || !targetId) throw new Error("approve_merge requires source_id/new_id and target_id/existing_id");
-    const target = readOkfNode(targetId);
-    if (!target.metadata.aliases.includes(sourceId)) target.metadata.aliases.push(sourceId);
-    target.metadata.updated_at = nowIso();
-    writeOkfNode(target);
-    commitIndexChange(`feat(index): merge ${sourceId} into ${targetId}`);
+    mergeNodes(db, sourceId, targetId, "approved by human review");
     return markProposal(db, proposal, "applied");
   }
 

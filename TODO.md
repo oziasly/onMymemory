@@ -2,6 +2,10 @@
 
 ## Done（本轮）
 
+- `approve_merge` 补全（PRD §3.6.3）：`mergeNodes` 完整合并——
+  内容/别名/来源/出边去重合并进 target；全库重写指向 source 的入边与
+  parent_hubs（防重复边）；删除 source（OKF 文件 + SQLite 级联 + FTS +
+  assets），source id 保留为 target 别名可追溯；一次 Git commit。3 个新测试。
 - 用户级 / 项目级作用域分层（PRD 附录 §12）：
   - `user/`（用户级）与 `projects/<pid>/`（项目级）平面；存量无前缀节点全局可见。
   - `search_nodes` / `activate_context` / 相似检测支持 `scope` 参数（"user" / "project:<pid>"）。
