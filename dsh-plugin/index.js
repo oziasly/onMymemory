@@ -25,7 +25,10 @@ export function apply(ctx, config = {}) {
       description: def.description,
       parameters: def.inputSchema,
       output: {
-        schema: { type: "json" },
+        // NexusMemory 工具返回任意 JSON（对象/数组/字符串）。
+        // DSH 只接受 object/array/string/number/integer/boolean/null 的
+        // type；空 schema 是官方认可的"标准无约束 JSON"形式。
+        schema: {},
         render: (_args, value) => [{ type: "text", text: JSON.stringify(value, null, 2) }]
       },
       timeoutMs: config.toolTimeoutMs ?? 60000,
