@@ -7,7 +7,7 @@ import { readOkfNode } from "../core/okf.js";
 import { createProposal, decideProposal, listProposals } from "../core/proposals.js";
 import { rebuildIndex, validateIndex } from "../core/rebuild-index.js";
 import { searchNodes, getEdgesForNodes } from "../core/graph.js";
-import { openDatabase } from "../storage/sqlite.js";
+import { openDatabase, type NexusDatabase } from "../storage/sqlite.js";
 
 export const toolDefinitions = [
   {
@@ -232,9 +232,26 @@ export const toolDefinitions = [
   }
 ] as const;
 
+/** Strip non-JSON values so tool results are always lossless JSON (DSH ToolRuntime
+ * rejects undefined fields, NaN/Infinity, sparse arrays, etc.). JSON.stringify
+ * already drops undefined object fields; NaN/Infinity are coerced to null. */
+function toLosslessJson(value: unknown): unknown {
+  if (value === undefined) return null;
+  return JSON.parse(JSON.stringify(value, (_key, v) =>
+    typeof v === "number" && !Number.isFinite(v) ? null : v
+  ));
+}
+
 export async function dispatchTool(name: string, args: Record<string, unknown> = {}): Promise<unknown> {
   const db = openDatabase();
   try {
+    return toLosslessJson(dispatchCore(name, args, db));
+  } finally {
+    db.close();
+  }
+}
+
+function dispatchCore(name: string, args: Record<string, unknown>, db: NexusDatabase): unknown {
     switch (name) {
       case "search_nodes":
         return searchNodes(db, String(args.query), Number(args.limit ?? 10));
@@ -296,7 +313,4 @@ export async function dispatchTool(name: string, args: Record<string, unknown> =
       default:
         throw new Error(`Unknown tool: ${name}`);
     }
-  } finally {
-    db.close();
-  }
 }
