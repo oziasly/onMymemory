@@ -31,6 +31,13 @@
   - 新增 MCP 工具 `create_proposal` / `lint_decay` / `suggest_anchors` / `list_activation_events`（共 20 个）。
   - 修复 `expandSubgraph` 重复边、`package.json` `bin` 路径错误。
 - DeepSeek Harness 插件适配：`dsh-plugin/`（bundle + `--patch` dev overlay），20 个工具原生注册，复用编译产物、无子进程。
+- 记忆正确性保障（本轮新增）：
+  - OKF 节点支持 `confidence` / `source_type` / `verified_by` / `verified_at` 来源标注。
+  - `remember` 默认把对话记忆标记为 `conversation` / `none`，ingest 节点标记为 `raw`。
+  - `activate_context` 输出 `Source type` / `Confidence` / `Verified by` / `Raw sources` / `Evidence edges`。
+  - `search_nodes` 对低置信、无来源记忆降权。
+  - 新记忆与旧记忆话题重叠且极性相反时，自动生成 `conflict_review` proposal。
+  - 新增 `tests/memory-quality.test.ts` 3 个测试。
 
 ## P1: Replace Provider Stubs With Real Capabilities
 

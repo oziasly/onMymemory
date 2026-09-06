@@ -110,6 +110,30 @@ an AI to persist what matters mid-dialogue:
 - Idempotent: re-remembering the same fact reuses the existing node (`reused: true`).
 - CLI: `npm run remember -- "some fact" [type] [name]`.
 
+## Memory Provenance, Low-Confidence Downweighting, and Conflict Prompts
+
+To avoid amplifying wrong knowledge, every OKF node can carry provenance metadata:
+
+- `confidence`: 0-1 node-level confidence.
+- `source_type`: `raw` | `conversation` | `inference` | `human_confirmed` | ...
+- `verified_by`: `user` | `ai` | `raw` | `none` | ...
+- `verified_at`: optional timestamp of human/AI verification.
+
+`remember` defaults conversation memory to `confidence: 0.5`,
+`source_type: "conversation"`, `verified_by: "none"`. Ingest-created file and
+asset nodes are marked `source_type: "raw"`.
+
+At query time:
+
+- `activate_context` annotates each node in the prompt with `Source type`,
+  `Confidence`, `Verified by`, `Raw sources`, and `Evidence edges`.
+- `search_nodes` lowers the score of low-confidence, source-less memory so
+  weak/unverified claims are less likely to crowd out raw-backed knowledge.
+
+When a new knowledge node contains negation and overlaps an existing same-scope
+claim/decision/concept, `create_node`/`remember` automatically raises a
+`conflict_review` proposal for human ruling.
+
 ## Scopes: User-Level vs Project-Level (PRD §12)
 
 Knowledge is organized into planes by node id prefix:
