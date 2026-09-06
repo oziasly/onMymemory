@@ -9,6 +9,8 @@ storage/ingest/*
 storage/assets/*
 storage/proposals/*
 storage/index/
+storage/raw/*
 !storage/ingest/.gitkeep
 !storage/assets/.gitkeep
 !storage/proposals/.gitkeep
+!storage/raw/.gitkeep
