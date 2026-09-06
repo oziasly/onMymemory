@@ -28,6 +28,76 @@ The server stores immutable raw inputs in `storage/raw/`, semantic OKF nodes in 
 - `storage/proposals/`: human review proposals.
 - `storage/nexus.db`: SQLite topology and retrieval cache. It is rebuildable and not committed.
 
+## Architecture
+
+NexusMemory is a three-layer system: MCP/CLI surface → core domain logic →
+dual storage (Markdown source of truth + SQLite derived index).
+
+```text
+MCP clients (Cursor / Claude Code / Windsurf / DSH plugin)  and  src/cli/*
+        │   6 facade tools (NEXUS_TOOL_MODE=facade) or 21 full tools
+        ▼
+src/server   facade.ts · mcp-server.ts · tools.ts     tool registration & dispatch
+        ▼
+src/core
+  evolution.ts           write path: create/update/delete node, relations, anchors
+  graph.ts               retrieval: exact / alias / LIKE / FTS passes + scoring
+  context-activation.ts  seed lookup → edge expansion → prompt package
+  proposals.ts           merge/conflict/decay proposals + similarity detection
+  scope.ts               user/ & project:<pid> planes (id prefix + SQL filter)
+  okf.ts                 OKF Markdown read/write/validate (source of truth)
+  ingest.ts · assets.ts · feedback.ts · audit.ts · locking.ts · conflicts.ts
+        ▼
+src/storage
+  storage/index/   OKF Markdown nodes, own Git repo  ← source of truth
+  storage/nexus.db SQLite index (WAL), rebuildable    ← derived cache
+```
+
+Source layout: `src/cli/` (npm-run commands), `src/core/` (domain logic),
+`src/server/` (MCP stdio server + tool facade), `src/storage/` (persistence),
+`src/types/` (shared schema).
+
+Every write follows the same pipeline: mutation queue entry → file lock →
+write the OKF Markdown file → one SQLite transaction syncing the index →
+one Git commit in the index repo. The Markdown files are the source of
+truth; `storage/nexus.db` can be deleted and rebuilt at any time with
+`npm run rebuild-index` (`validate-index` re-checks node/reference integrity
+against the same files).
+
+### SQLite index (storage/nexus.db)
+
+Opened in WAL mode with foreign keys on (`src/storage/sqlite.ts`). Scoping is
+**not** stored in the schema — planes are derived from the node id prefix at
+query time.
+
+| Table | Purpose |
+|---|---|
+| `nodes` | one row per OKF node (id, name, type, raw_file_path, yaml_metadata) |
+| `edges` | `parent_hubs` (as `part_of`) + `connections`; unique per (source, target, relation_type); confidence/weight/decay for the feedback loop |
+| `aliases` | node aliases plus `normalized_alias` for exact alias lookup |
+| `node_fts` | FTS5 virtual table (`id UNINDEXED, name, aliases, summary, bigrams`); `bigrams` holds Han 2-grams of **name + aliases only** |
+| `raw_sources`, `ingest_jobs`, `assets` | ingest pipeline state |
+| `proposals`, `mutation_queue`, `locks` | human review, durable mutations, concurrency |
+| `activation_events`, `suppressed_pairs` | retrieval feedback loop material |
+
+Write path (`create_node` / `update_node` / `remember`): after the Markdown
+file is written, `upsertNode` syncs `nodes`, `aliases`, `node_fts`, and
+`edges` in a single transaction; `delete_node` removes the corresponding
+edges/aliases/FTS/asset rows. `rebuild_index` re-derives all of it from the
+Markdown files, across all scopes.
+
+Retrieval (`search_nodes`) runs four passes and merges candidates by score:
+
+| Pass | Score | Mechanism |
+|---|---|---|
+| exact | 1.0 | id or name equality |
+| alias | 0.96 | normalized alias equality |
+| like | 0.78 | `%query%` on id and name |
+| fts | 0.7 | FTS5 bm25; each token expands to `token*` plus CJK 2-gram phrases |
+
+Low-confidence, source-less nodes are downweighted (quality penalty), and the
+scope filter is appended to every pass.
+
 ## Common Commands
 
 Initialize local storage and the nested OKF index repository:
@@ -62,9 +132,12 @@ npm run search-nodes -- "yellow light" 10
 npm run activate-context -- "yellow light policy" 5000
 ```
 
-CJK recall: FTS indexes Han 2-grams, so partial/overlapping queries like
-"黄灯策略" recall the longer name "黄灯运行策略". Run `npm run rebuild-index`
-once after upgrading to populate the bigram column.
+CJK recall: the FTS `bigrams` column indexes Han 2-grams of node **names and
+aliases**, so partial/overlapping queries like "黄灯策略" recall the longer
+name "黄灯运行策略". Coverage note: CJK words that appear only in the summary
+body are not yet recallable (summaries are FTS-indexed as plain text, not
+bigram-expanded). Run `npm run rebuild-index` once after upgrading to populate
+the bigram column.
 
 Audit the retrieval feedback loop (PRD §3.4.2/§3.5.4/§5.3/§7.3):
 
@@ -146,6 +219,10 @@ Knowledge is organized into planes by node id prefix:
 
 - `search_nodes` / `activate_context` accept an optional `scope` (`"user"` or
   `"project:<pid>"`); default searches everything.
+- Scoping has no dedicated storage: `scope.ts` derives a node's plane from its
+  id prefix and every retrieval pass gets a SQL filter on the id column
+  (`user/...` / `projects/<pid>/...`); unprefixed legacy nodes stay visible in
+  every scope.
 - Cross-plane edges bridge planes: activating a project scope pulls in `user/`
   nodes connected by edges.
 - Similarity detection is per-scope (no cross-plane merge proposals).
@@ -269,3 +346,7 @@ Use a local MCP server entry with the repository as `cwd`:
 - PDF extraction is provider-ready but not yet backed by a high-fidelity parser.
 - Image nodes currently use metadata-only descriptions unless a Vision provider is added.
 - Semantic vector retrieval has provider extension points; FTS/BM25 is the active default.
+- CJK recall covers node names and aliases only; summary-only CJK words do not match yet.
+- Scope filtering is SQL `LIKE` on the id column (plus post-FTS row filtering);
+  it does not use an index — fine at current data scale, revisit at tens of
+  thousands of nodes.
