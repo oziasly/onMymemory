@@ -273,6 +273,24 @@ Expose it to an MCP client as a stdio server command:
 }
 ```
 
+### Running & restarting
+
+`npm run dev` is a **stdio** server: no daemon, no port. The MCP client spawns
+it as a subprocess when the session starts and kills it with the session, so
+there is nothing to start manually — "starting" means connecting from a client
+(configs below), and **restarting happens on the client side**:
+
+- **Cursor**: MCP settings → toggle `nexusmemory` off and on (or restart Cursor).
+- **Claude Code**: `/mcp` → select `nexusmemory` → reconnect (or start a new session).
+- **Windsurf**: restart the server from its MCP settings (or restart Windsurf).
+- **DSH plugin**: runs in-process from compiled `dist/src/server/tools.js` —
+  after code changes run `npm run build` **first**, then restart
+  `dsh web --patch ...`.
+
+MCP mode runs the TypeScript source via `tsx`, so code changes there need only
+a client-side restart, no build. All clients share the same `storage/` directory,
+so memory written from one client is visible to the others immediately.
+
 ### Tool modes: slim facade (default) vs full
 
 To keep the model's context window small, the server registers **6 facade
