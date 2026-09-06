@@ -70,7 +70,7 @@ export function apply(ctx, config = {}) {
 
   const disposers = [];
   // mode: "facade" (default) registers 6 slim tools to keep the context window
-  // small; "full" registers all 21.
+  // small; "full" registers all 22.
   const defs = config.mode === "full"
     ? toolDefinitions
     : facadeToolDefinitions;

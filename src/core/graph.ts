@@ -7,6 +7,9 @@ type NodeRow = {
   id: string;
   name: string;
   type: OkfNodeType;
+  confidence?: number | null;
+  source_type?: string | null;
+  raw_source_count?: number | null;
 };
 
 type EdgeRow = {
@@ -16,6 +19,19 @@ type EdgeRow = {
   confidence: number;
   weight: number;
 };
+
+function toCandidate(row: NodeRow, score: number, reason: string): SearchCandidate {
+  return {
+    id: row.id,
+    name: row.name,
+    type: row.type,
+    score,
+    reason,
+    confidence: row.confidence ?? undefined,
+    source_type: row.source_type ?? undefined,
+    raw_source_count: row.raw_source_count ?? undefined
+  };
+}
 
 function uniqueCandidates(candidates: SearchCandidate[], limit: number): SearchCandidate[] {
   const byId = new Map<string, SearchCandidate>();
@@ -41,40 +57,67 @@ function ftsQuery(query: string): string {
     .join(" OR ");
 }
 
+const NODE_QUALITY_COLUMNS = `
+  , COALESCE(json_extract(n.yaml_metadata, '$.confidence'), 0.5) AS confidence
+  , json_extract(n.yaml_metadata, '$.source_type') AS source_type
+  , json_array_length(json_extract(n.yaml_metadata, '$.raw_sources')) AS raw_source_count
+`;
+
+/**
+ * Lower retrieval scores for low-confidence, source-less memory.
+ * A high-confidence, raw-backed node is not boosted beyond its base score;
+ * this only prevents weak memories from crowding out stronger evidence.
+ */
+function applyQualityPenalty(candidate: SearchCandidate): SearchCandidate {
+  const confidence = candidate.confidence ?? 0.5;
+  const rawCount = candidate.raw_source_count ?? 0;
+  let score = candidate.score;
+  if (rawCount === 0 && confidence < 0.4) {
+    score *= 0.5;
+  } else if (rawCount === 0 && confidence < 0.6) {
+    score *= 0.75;
+  } else if (rawCount === 0) {
+    score *= 0.9;
+  } else if (confidence < 0.4) {
+    score *= 0.85;
+  }
+  return { ...candidate, score };
+}
+
 export function searchNodes(db: NexusDatabase, query: string, limit = 10, scope?: ScopeSpec): SearchCandidate[] {
   const normalized = normalizeText(query);
   if (!normalized) return [];
   const candidates: SearchCandidate[] = [];
   const scopeFilter = scopeSql(scope);
 
-  const exact = db.prepare(`SELECT id, name, type FROM nodes WHERE (id = ? OR lower(name) = lower(?)) AND ${scopeFilter.clause}`)
+  const exact = db.prepare(`SELECT n.id, n.name, n.type${NODE_QUALITY_COLUMNS} FROM nodes n WHERE (n.id = ? OR lower(n.name) = lower(?)) AND ${scopeFilter.clause}`)
     .all(query, query, ...scopeFilter.params) as NodeRow[];
   for (const row of exact) {
-    candidates.push({ ...row, score: 1, reason: "exact" });
+    candidates.push(toCandidate(row, 1, "exact"));
   }
 
   const aliasRows = db.prepare(`
-SELECT n.id, n.name, n.type
+SELECT n.id, n.name, n.type${NODE_QUALITY_COLUMNS}
 FROM aliases a
 JOIN nodes n ON n.id = a.node_id
 WHERE a.normalized_alias = ? AND ${scopeFilter.clause}
 `).all(normalized, ...scopeFilter.params) as NodeRow[];
   for (const row of aliasRows) {
-    candidates.push({ ...row, score: 0.96, reason: "alias" });
+    candidates.push(toCandidate(row, 0.96, "alias"));
   }
 
   const like = `%${query}%`;
-  const likeRows = db.prepare(`SELECT id, name, type FROM nodes WHERE (id LIKE ? OR name LIKE ?) AND ${scopeFilter.clause} LIMIT ?`)
+  const likeRows = db.prepare(`SELECT n.id, n.name, n.type${NODE_QUALITY_COLUMNS} FROM nodes n WHERE (n.id LIKE ? OR n.name LIKE ?) AND ${scopeFilter.clause} LIMIT ?`)
     .all(like, like, ...scopeFilter.params, limit) as NodeRow[];
   for (const row of likeRows) {
-    candidates.push({ ...row, score: 0.78, reason: "like" });
+    candidates.push(toCandidate(row, 0.78, "like"));
   }
 
   const matchQuery = ftsQuery(query);
   if (matchQuery) {
     try {
       const ftsRows = db.prepare(`
-SELECT n.id, n.name, n.type, bm25(node_fts) AS rank
+SELECT n.id, n.name, n.type${NODE_QUALITY_COLUMNS}, bm25(node_fts) AS rank
 FROM node_fts
 JOIN nodes n ON n.id = node_fts.id
 WHERE node_fts MATCH ? AND ${scopeFilter.clause}
@@ -82,14 +125,14 @@ ORDER BY rank
 LIMIT ?
 `).all(matchQuery, ...scopeFilter.params, limit) as Array<NodeRow & { rank: number }>;
       for (const row of ftsRows) {
-        candidates.push({ id: row.id, name: row.name, type: row.type, score: 0.7, reason: "fts" });
+        candidates.push(toCandidate(row, 0.7, "fts"));
       }
     } catch {
       // FTS syntax can reject punctuation-heavy queries. LIKE/exact candidates still apply.
     }
   }
 
-  return uniqueCandidates(candidates, limit);
+  return uniqueCandidates(candidates.map(applyQualityPenalty), limit);
 }
 
 export function getNodeRecord(db: NexusDatabase, id: string): NodeRow | undefined {

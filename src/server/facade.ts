@@ -1,19 +1,19 @@
 /**
- * Facade tools: collapse the 21 full tools into 6 slim entry points so the
- * model's context window only carries a few small schemas instead of ~21.
+ * Facade tools: collapse the 22 full tools into 6 slim entry points so the
+ * model's context window only carries a few small schemas instead of ~22.
  * Each facade tool takes an `action` field and dispatches to the full
  * implementations.
  *
  *  - nexus_query     search | get | activate
  *  - nexus_remember  settle a fact into memory
- *  - nexus_write     create_node | update_node | add_relation | create_anchor
+ *  - nexus_write     create_node | update_node | delete_node | add_relation | create_anchor
  *  - nexus_review    list | decide | create | lint_decay | suggest_anchors | events
  *  - nexus_ingest    enqueue | get_job | run_job | retry
  *  - nexus_maintain  rebuild | validate | inspect_locks
  */
 import { getEdgesForNodes, searchNodes } from "../core/graph.js";
 import { activateContext } from "../core/context-activation.js";
-import { createAnchor, createNode, remember, updateNode, addRelation } from "../core/evolution.js";
+import { createAnchor, createNode, remember, updateNode, addRelation, deleteNode } from "../core/evolution.js";
 import { generateAnchorProposals, generateDecayProposals, listActivationEvents } from "../core/feedback.js";
 import { enqueueIngest, getIngestJob, retryFailedJobs, runIngestJob } from "../core/ingest.js";
 import { inspectLocks } from "../core/locking.js";
@@ -55,6 +55,8 @@ export const facadeToolDefinitions = [
         statement: { type: "string" },
         type: { type: "string" },
         name: { type: "string" },
+        id: { type: "string", description: "Optional explicit node id; wins over scope/parent_hubs." },
+        scope: { type: "string", description: "Optional scope: user | project:<pid>. Drives id/scope feature." },
         aliases: { type: "array", items: { type: "string" } },
         parent_hubs: { type: "array", items: { type: "string" } },
         connections: { type: "array" },
@@ -65,11 +67,11 @@ export const facadeToolDefinitions = [
   },
   {
     name: "nexus_write",
-    description: "Write knowledge: create node, update node, add relation, or create anchor.",
+    description: "Write knowledge: create node, update node, delete node, add relation, or create anchor.",
     inputSchema: {
       type: "object",
       properties: {
-        action: ACTION(["create_node", "update_node", "add_relation", "create_anchor"]),
+        action: ACTION(["create_node", "update_node", "delete_node", "add_relation", "create_anchor"]),
         type: { type: "string" },
         id: { type: "string" },
         name: { type: "string" },
@@ -98,7 +100,7 @@ export const facadeToolDefinitions = [
         action: ACTION(["list", "decide", "create", "lint_decay", "suggest_anchors", "events"]),
         status: { type: "string" },
         id: { type: "string" },
-        decision: { type: "string", description: "Ruling for decide: keep_independent | alias_absorb | approve_merge | accept_relation | downgrade_relation | delete_relation" },
+        decision: { type: "string", description: "Ruling for decide: keep_independent | alias_absorb | approve_merge | accept_relation | downgrade_relation | delete_relation | keep_contradiction | supersede | dismiss_conflict" },
         type: { type: "string" },
         payload: { type: "object" },
         inactive_days: { type: "number" },
@@ -162,6 +164,7 @@ export function facadeDispatch(name: string, args: Record<string, unknown>, db: 
     case "nexus_write":
       if (action === "create_node") return createNode(args as Parameters<typeof createNode>[0], { client: "mcp", session: "mcp_session" }, db);
       if (action === "update_node") return updateNode(String(args.id), args.patch as Parameters<typeof updateNode>[1], { client: "mcp", session: "mcp_session" }, db);
+      if (action === "delete_node") return deleteNode(String(args.id), { client: "mcp", session: "mcp_session" }, db);
       if (action === "add_relation") {
         return addRelation(String(args.source), String(args.target), String(args.relation_type), (args.metadata ?? {}) as Parameters<typeof addRelation>[3], { client: "mcp", session: "mcp_session" }, db);
       }

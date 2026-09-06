@@ -1,10 +1,12 @@
+import fs from "node:fs";
 import { commitIndexChange, ensureIndexGitRepo } from "./audit.js";
-import { nodeIdToPath, normalizeConnection, normalizeMetadata, readOkfNode, writeOkfNode } from "./okf.js";
-import { detectSimilarNodes, createProposal } from "./proposals.js";
+import { nodeIdToPath, normalizeConnection, normalizeMetadata, readOkfNode, writeOkfNode, listOkfFiles } from "./okf.js";
+import { detectSimilarNodes, createProposal, rejectProposalsReferencing } from "./proposals.js";
+import { raiseConflictProposals } from "./conflicts.js";
 import { nowIso, randomId, safeNodeIdFromName } from "./ids.js";
-import { scopeSpecOf } from "./scope.js";
+import { scopeSpecOf, parseScope, canonicalProjectId, type ScopeSpec } from "./scope.js";
 import { withLock } from "./locking.js";
-import { openDatabase, runTransaction, upsertNode, nodeExists, type NexusDatabase } from "../storage/sqlite.js";
+import { openDatabase, runTransaction, upsertNode, nodeExists, deleteNodeFromDb, type NexusDatabase } from "../storage/sqlite.js";
 import type { OkfConnection, OkfMetadata, OkfNodeType, RawSource } from "../types/schema.js";
 
 export type MutationSource = {
@@ -12,6 +14,21 @@ export type MutationSource = {
   session?: string;
   reason?: string;
 };
+
+/**
+ * Normalize `parent_hubs` so one project always maps to one canonical id.
+ * `projects/AirPods-to-Pocket3` and `projects/airpods_to_pocket3` become the
+ * same hub id, preventing duplicate project planes.
+ */
+function canonicalizeParentHubs(hubs?: string[]): string[] | undefined {
+  if (!hubs) return undefined;
+  return hubs.map((hub) => {
+    if (hub.startsWith("projects/")) {
+      return `projects/${canonicalProjectId(hub.slice("projects/".length))}`;
+    }
+    return hub;
+  });
+}
 
 function recordMutation(
   db: NexusDatabase,
@@ -56,12 +73,16 @@ export type CreateNodeInput = {
   connections?: OkfConnection[];
   raw_sources?: RawSource[];
   asset?: OkfMetadata["asset"];
+  confidence?: number;
+  source_type?: string;
+  verified_by?: string;
 };
 
 export function createNode(input: CreateNodeInput, source: MutationSource = {}, db: NexusDatabase = openDatabase()): {
   id: string;
   path: string;
   similar_proposals: number;
+  conflict_proposals: number;
 } {
   ensureIndexGitRepo();
   const id = input.id ?? safeNodeIdFromName(input.name, input.type.replace("/", "_"));
@@ -74,10 +95,13 @@ export function createNode(input: CreateNodeInput, source: MutationSource = {}, 
         id,
         name: input.name,
         aliases: input.aliases ?? [],
-        parent_hubs: input.parent_hubs ?? [],
+        parent_hubs: canonicalizeParentHubs(input.parent_hubs) ?? [],
         connections: input.connections ?? [],
         raw_sources: input.raw_sources ?? [],
-        asset: input.asset
+        asset: input.asset,
+        confidence: input.confidence,
+        source_type: input.source_type,
+        verified_by: input.verified_by
       });
       const node = { metadata, content: `# ${input.name}\n\n${input.summary.trim()}\n` };
       const similar = detectSimilarNodes(db, { id, name: input.name, aliases: input.aliases }, 0.85, scopeSpecOf(id));
@@ -93,8 +117,15 @@ export function createNode(input: CreateNodeInput, source: MutationSource = {}, 
           reason: match.reason
         }, db);
       }
+      const conflictProposals = raiseConflictProposals(db, {
+        id,
+        name: input.name,
+        summary: input.summary,
+        type: input.type,
+        parent_hubs: input.parent_hubs ?? []
+      });
       commitIndexChange(`feat(index): create ${id} from ${source.session ?? "local_session"}`);
-      return { id, path: filePath, similar_proposals: similar.length };
+      return { id, path: filePath, similar_proposals: similar.length, conflict_proposals: conflictProposals };
     });
     finishMutation(db, mutationId, "committed");
     return result;
@@ -113,6 +144,9 @@ export function updateNode(
     parent_hubs?: string[];
     connections?: OkfConnection[];
     raw_sources?: RawSource[];
+    confidence?: number;
+    source_type?: string;
+    verified_by?: string;
   },
   source: MutationSource = {},
   db: NexusDatabase = openDatabase()
@@ -127,9 +161,12 @@ export function updateNode(
         ...node.metadata,
         name: patch.name ?? node.metadata.name,
         aliases: patch.aliases ?? node.metadata.aliases,
-        parent_hubs: patch.parent_hubs ?? node.metadata.parent_hubs,
+        parent_hubs: canonicalizeParentHubs(patch.parent_hubs) ?? node.metadata.parent_hubs,
         connections: (patch.connections ?? node.metadata.connections).map(normalizeConnection),
         raw_sources: patch.raw_sources ?? node.metadata.raw_sources,
+        confidence: patch.confidence ?? node.metadata.confidence,
+        source_type: patch.source_type ?? node.metadata.source_type,
+        verified_by: patch.verified_by ?? node.metadata.verified_by,
         updated_at: nowIso()
       });
       if (patch.summary !== undefined) {
@@ -139,6 +176,80 @@ export function updateNode(
       runTransaction(db, () => upsertNode(db, node));
       commitIndexChange(`feat(index): update ${id} from ${source.session ?? "local_session"}`);
       return { id, path: filePath };
+    });
+    finishMutation(db, mutationId, "committed");
+    return result;
+  } catch (error) {
+    finishMutation(db, mutationId, "failed", error instanceof Error ? error.message : String(error));
+    throw error;
+  }
+}
+
+export function deleteNode(
+  id: string,
+  source: MutationSource = {},
+  db: NexusDatabase = openDatabase()
+): { id: string; path: string; removed_edges: number; updated_referrers: number; rejected_proposals: number } {
+  ensureIndexGitRepo();
+  const filePath = nodeIdToPath(id);
+  const mutationId = recordMutation(db, "delete_node", id, filePath, { id }, source);
+  try {
+    const result = withLock(db, `file:${filePath}`, "okf_file", id, () => {
+      if (!nodeExists(db, id)) throw new Error(`Node does not exist: ${id}`);
+      readOkfNode(id); // throws when the OKF file is missing or malformed
+
+      // 1. Strip every reference to `id` from other nodes (connections +
+      //    parent_hubs) so validate_index stays clean.
+      let removedEdges = 0;
+      let updatedReferrers = 0;
+      const touched: string[] = [];
+      for (const file of listOkfFiles()) {
+        let referrer: ReturnType<typeof readOkfNode>;
+        try {
+          referrer = readOkfNode(file);
+        } catch {
+          continue; // parse errors are reported by validate_index
+        }
+        if (referrer.metadata.id === id) continue;
+        const connections = referrer.metadata.connections.filter((connection) => connection.target !== id);
+        const parentHubs = referrer.metadata.parent_hubs.filter((hub) => hub !== id);
+        const changedConnections = connections.length !== referrer.metadata.connections.length;
+        const changedHubs = parentHubs.length !== referrer.metadata.parent_hubs.length;
+        removedEdges += referrer.metadata.connections.length - connections.length;
+        removedEdges += referrer.metadata.parent_hubs.length - parentHubs.length;
+        if (changedConnections || changedHubs) {
+          referrer.metadata.connections = connections;
+          referrer.metadata.parent_hubs = parentHubs;
+          referrer.metadata.updated_at = nowIso();
+          writeOkfNode(referrer);
+          touched.push(referrer.metadata.id);
+          updatedReferrers += 1;
+        }
+      }
+
+      // 2. Delete the node's own OKF file (ENOENT means already gone).
+      try {
+        fs.unlinkSync(filePath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+      }
+
+      // 3. SQLite: persist rewritten referrers, drop the node (edges/aliases/
+      //    FTS/assets) and forget any "keep independent" pair involving it.
+      runTransaction(db, () => {
+        for (const referrerId of touched) {
+          upsertNode(db, readOkfNode(referrerId));
+        }
+        deleteNodeFromDb(db, id);
+        db.prepare("DELETE FROM suppressed_pairs WHERE left_node = ? OR right_node = ?").run(id, id);
+      });
+
+      // 4. Reject pending proposals that reference the deleted node so no
+      //    dangling merge/relation review can be decided later.
+      const rejectedProposals = rejectProposalsReferencing(db, id);
+
+      commitIndexChange(`feat(index): delete ${id} from ${source.session ?? "local_session"}`);
+      return { id, path: filePath, removed_edges: removedEdges, updated_referrers: updatedReferrers, rejected_proposals: rejectedProposals };
     });
     finishMutation(db, mutationId, "committed");
     return result;
@@ -196,12 +307,22 @@ export type RememberInput = {
   type?: OkfNodeType;
   /** Optional explicit node name; auto-derived from the statement when omitted. */
   name?: string;
+  /** Optional explicit node id. When omitted, the id is derived from scope / parent_hubs / type. */
+  id?: string;
+  /** Optional scope: "user" or "project:<pid>". Takes precedence over parent_hubs for id derivation. */
+  scope?: ScopeSpec;
   aliases?: string[];
   parent_hubs?: string[];
   connections?: OkfConnection[];
   raw_sources?: RawSource[];
   /** Optional note on why this is being remembered (goes into the audit record). */
   reason?: string;
+  /** 0-1 node-level confidence; defaults to 0.5 for conversation memory. */
+  confidence?: number;
+  /** Where this memory came from; defaults to "conversation". */
+  source_type?: string;
+  /** Who verified this memory; defaults to "none". */
+  verified_by?: string;
 };
 
 /** Derive a short human-readable name from the first sentence of a statement. */
@@ -210,6 +331,32 @@ export function statementToName(statement: string, maxChars = 48): string {
   const trimmed = firstSentence.trim();
   if (!trimmed) return statement.trim().slice(0, maxChars) || "Remembered fact";
   return trimmed.length > maxChars ? `${trimmed.slice(0, maxChars)}…` : trimmed;
+}
+
+/**
+ * Decide which ID prefix a remembered fact should use.
+ *
+ * Priority:
+ * 1. explicit `id` (caller fully controls the node id);
+ * 2. explicit `scope` (`user` / `project:<pid>`);
+ * 3. a `projects/<pid>` parent hub;
+ * 4. a `user/...` parent hub;
+ * 5. fall back to the node type (legacy global, e.g. `claim/...`).
+ */
+export function rememberIdPrefix(input: Pick<RememberInput, "id" | "scope" | "parent_hubs" | "type">): string {
+  if (input.id?.trim()) return input.id.trim();
+  if (input.scope) {
+    const parsed = parseScope(input.scope);
+    return parsed.type === "user" ? "user" : `projects/${parsed.projectId}`;
+  }
+  const projectHub = input.parent_hubs?.find((hub) => hub.startsWith("projects/"));
+  if (projectHub) {
+    const pid = projectHub.slice("projects/".length);
+    return `projects/${canonicalProjectId(pid)}`;
+  }
+  const userHub = input.parent_hubs?.find((hub) => hub.startsWith("user/"));
+  if (userHub) return "user";
+  return (input.type ?? "claim").replace("/", "_");
 }
 
 /**
@@ -225,22 +372,27 @@ export function remember(
   input: RememberInput,
   source: MutationSource = {},
   db: NexusDatabase = openDatabase()
-): { id: string; path: string; similar_proposals: number; reused?: boolean } {
+): { id: string; path: string; similar_proposals: number; conflict_proposals: number; reused?: boolean } {
   const statement = input.statement.trim();
   if (!statement) throw new Error("remember requires a non-empty statement");
   const type = input.type ?? "claim";
   const name = input.name?.trim() || statementToName(statement);
-  const id = safeNodeIdFromName(name, type.replace("/", "_"));
+  const explicitId = input.id?.trim();
+  const id = explicitId ? explicitId : safeNodeIdFromName(name, rememberIdPrefix(input));
   if (nodeExists(db, id)) {
-    return { id, path: nodeIdToPath(id), similar_proposals: 0, reused: true };
+    return { id, path: nodeIdToPath(id), similar_proposals: 0, conflict_proposals: 0, reused: true };
   }
   return createNode({
+    id,
     type,
     name,
     summary: statement,
     aliases: input.aliases,
     parent_hubs: input.parent_hubs,
     connections: input.connections,
-    raw_sources: input.raw_sources
+    raw_sources: input.raw_sources,
+    confidence: input.confidence ?? 0.5,
+    source_type: input.source_type ?? "conversation",
+    verified_by: input.verified_by ?? "none"
   }, { ...source, reason: input.reason ?? source.reason }, db);
 }

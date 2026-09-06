@@ -29,11 +29,29 @@ export type Scope = {
   projectId?: string;
 };
 
+/**
+ * Canonicalize a raw project id into a single stable form.
+ *
+ * The project id is the uniqueness contract for the project plane, so every
+ * spelling variant (`airpods-to-pocket3`, `AirPods Pocket3`, `airpods__to`)
+ * must normalize to the same id. We use lowercase snake_case and collapse
+ * repeated separators.
+ */
+export function canonicalProjectId(pid: string): string {
+  const normalized = pid
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  return normalized || pid.trim();
+}
+
 /** Parse a scope spec into its parts; throws on malformed specs. */
 export function parseScope(spec: ScopeSpec): Scope {
   if (spec === "user") return { type: "user" };
   if (spec.startsWith("project:")) {
-    const projectId = spec.slice("project:".length);
+    const projectId = canonicalProjectId(spec.slice("project:".length));
     if (!projectId) throw new Error(`Invalid project scope: ${spec}`);
     return { type: "project", projectId };
   }
@@ -55,7 +73,10 @@ export function scopeOf(nodeId: string): Scope | null {
     if (!rest) return null;
     const slash = rest.indexOf("/");
     // "projects/<pid>" (no further slash) is the project's hub node itself.
-    return { type: "project", projectId: slash > 0 ? rest.slice(0, slash) : rest };
+    return {
+      type: "project",
+      projectId: canonicalProjectId(slash > 0 ? rest.slice(0, slash) : rest)
+    };
   }
   return null;
 }

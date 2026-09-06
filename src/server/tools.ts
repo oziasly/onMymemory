@@ -1,5 +1,5 @@
 import { activateContext } from "../core/context-activation.js";
-import { createAnchor, createNode, remember, updateNode, addRelation } from "../core/evolution.js";
+import { createAnchor, createNode, remember, updateNode, addRelation, deleteNode } from "../core/evolution.js";
 import { enqueueIngest, getIngestJob, retryFailedJobs, runIngestJob } from "../core/ingest.js";
 import { generateAnchorProposals, generateDecayProposals, listActivationEvents } from "../core/feedback.js";
 import { inspectLocks } from "../core/locking.js";
@@ -104,6 +104,8 @@ export const toolDefinitions = [
         statement: { type: "string" },
         type: { type: "string" },
         name: { type: "string" },
+        id: { type: "string", description: "Optional explicit node id; wins over scope/parent_hubs." },
+        scope: { type: "string", description: "Optional scope: user | project:<pid>. Drives id prefix when id is omitted." },
         aliases: { type: "array", items: { type: "string" } },
         parent_hubs: { type: "array", items: { type: "string" } },
         connections: { type: "array" },
@@ -123,6 +125,17 @@ export const toolDefinitions = [
         patch: { type: "object" }
       },
       required: ["id", "patch"]
+    }
+  },
+  {
+    name: "delete_node",
+    description: "Delete an OKF node: strips inbound connections/parent_hubs from other nodes, removes the OKF file, SQLite row, edges, aliases, FTS entry and asset links, rejects pending proposals referencing it, and commits.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        id: { type: "string" }
+      },
+      required: ["id"]
     }
   },
   {
@@ -250,7 +263,7 @@ export type ToolMode = "full" | "facade";
 
 /**
  * Tool list to register, depending on the desired context footprint.
- * "full" exposes all 21 tools; "facade" exposes 6 slim entry points whose
+ * "full" exposes all 22 tools; "facade" exposes 6 slim entry points whose
  * `action` field dispatches to the same implementations.
  */
 export function getToolDefinitions(mode: ToolMode): ReadonlyArray<{ name: string; description: string; inputSchema: Record<string, unknown> }> {
@@ -297,6 +310,8 @@ function dispatchCore(name: string, args: Record<string, unknown>, db: NexusData
         return remember(args as Parameters<typeof remember>[0], { client: "mcp", session: "mcp_session" }, db);
       case "update_node":
         return updateNode(String(args.id), args.patch as Parameters<typeof updateNode>[1], { client: "mcp", session: "mcp_session" }, db);
+      case "delete_node":
+        return deleteNode(String(args.id), { client: "mcp", session: "mcp_session" }, db);
       case "add_relation":
         return addRelation(
           String(args.source),

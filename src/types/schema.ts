@@ -67,6 +67,13 @@ export type OkfMetadata = {
   connections: OkfConnection[];
   raw_sources: RawSource[];
   asset?: OkfAsset;
+  /** 0-1 node-level confidence. Omitted/undefined means unknown, treated conservatively as 0.5. */
+  confidence?: number;
+  /** Where this memory came from: raw | conversation | inference | human_confirmed | ... */
+  source_type?: string;
+  /** Who verified this memory: user | ai | none | ... */
+  verified_by?: string;
+  verified_at?: string;
   created_at: string;
   updated_at: string;
 };
@@ -83,6 +90,9 @@ export type SearchCandidate = {
   type: OkfNodeType;
   score: number;
   reason: string;
+  confidence?: number;
+  source_type?: string;
+  raw_source_count?: number;
 };
 
 export type GraphEdge = {
@@ -100,6 +110,12 @@ export type ContextNode = {
   content: string;
   score: number;
   reason: string;
+  confidence?: number;
+  source_type?: string;
+  verified_by?: string;
+  verified_at?: string;
+  raw_source_count?: number;
+  evidence_count?: number;
 };
 
 export type ActivationFeedbackResult = {
@@ -166,6 +182,9 @@ export type IngestAnalysisNode = {
   connections?: OkfConnection[];
   raw_sources?: RawSource[];
   asset?: OkfAsset;
+  confidence?: number;
+  source_type?: string;
+  verified_by?: string;
 };
 
 export type IngestAnalysis = {

@@ -64,6 +64,10 @@ export function normalizeMetadata(input: Partial<OkfMetadata> & Pick<OkfMetadata
     connections: (input.connections ?? []).map(normalizeConnection),
     raw_sources: input.raw_sources ?? [],
     asset: input.asset,
+    confidence: input.confidence,
+    source_type: input.source_type,
+    verified_by: input.verified_by,
+    verified_at: input.verified_at,
     created_at: input.created_at ?? timestamp,
     updated_at: input.updated_at ?? timestamp
   };
@@ -145,6 +149,9 @@ export function validateOkfNode(node: OkfNode): string[] {
     if (expected !== metadata.id) {
       errors.push(`id must match path: expected ${expected}, got ${metadata.id}`);
     }
+  }
+  if (metadata.confidence !== undefined && (metadata.confidence < 0 || metadata.confidence > 1)) {
+    errors.push("confidence must be between 0 and 1");
   }
   for (const [index, connection] of metadata.connections.entries()) {
     if (!connection.target) errors.push(`connections[${index}].target is required`);

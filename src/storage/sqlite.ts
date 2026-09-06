@@ -270,6 +270,21 @@ ON CONFLICT(id) DO UPDATE SET
   replaceNodeEdges(db, metadata);
 }
 
+/** Delete a node and everything that references it in SQLite: edges, aliases,
+ * FTS row and asset links. Edges/aliases also cascade via foreign keys, but the
+ * explicit deletes keep this robust even when foreign_keys is off. */
+export function deleteNodeFromDb(
+  db: NexusDatabase,
+  id: string
+): { removed_edges: number; removed_aliases: number; removed_assets: number; removed_nodes: number } {
+  const removedEdges = db.prepare("DELETE FROM edges WHERE source = ? OR target = ?").run(id, id).changes;
+  const removedAliases = db.prepare("DELETE FROM aliases WHERE node_id = ?").run(id).changes;
+  db.prepare("DELETE FROM node_fts WHERE id = ?").run(id);
+  const removedAssets = db.prepare("DELETE FROM assets WHERE okf_node_id = ?").run(id).changes;
+  const removedNodes = db.prepare("DELETE FROM nodes WHERE id = ?").run(id).changes;
+  return { removed_edges: removedEdges, removed_aliases: removedAliases, removed_assets: removedAssets, removed_nodes: removedNodes };
+}
+
 export function upsertProposal(db: NexusDatabase, proposal: Proposal): void {
   db.prepare(`
 INSERT INTO proposals (id, type, status, payload_json, created_at, decided_at)

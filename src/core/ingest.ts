@@ -97,7 +97,10 @@ function buildAnalysis(jobId: string, rawFilePath: string, rawSha256: string): I
         `Raw source ${rawName}.`,
         preview ? `Preview:\n${preview.slice(0, 2000)}` : "No text preview is available."
       ].join("\n\n"),
-      raw_sources: [rawSource]
+      raw_sources: [rawSource],
+      confidence: 1,
+      source_type: "raw",
+      verified_by: "raw"
     }
   ];
 
@@ -110,6 +113,9 @@ function buildAnalysis(jobId: string, rawFilePath: string, rawSha256: string): I
       summary: describeAsset(asset),
       parent_hubs: [fileNodeId],
       raw_sources: [{ path: rawFilePath, sha256: rawSha256, locator: asset.locator }],
+      confidence: 1,
+      source_type: "raw",
+      verified_by: "raw",
       connections: [
         {
           target: fileNodeId,
@@ -175,7 +181,10 @@ export function runIngestJob(jobId: string, db: NexusDatabase = openDatabase()):
         parent_hubs: node.parent_hubs,
         connections: node.connections,
         raw_sources: node.raw_sources,
-        asset: node.asset
+        asset: node.asset,
+        confidence: node.confidence,
+        source_type: node.source_type,
+        verified_by: node.verified_by
       }, { client: "ingest", session: jobId }, db);
     }
     db.prepare("UPDATE raw_sources SET ingest_status = 'committed', last_ingested_at = CURRENT_TIMESTAMP WHERE path = ?").run(job.raw_file_path);

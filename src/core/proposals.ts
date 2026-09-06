@@ -3,8 +3,8 @@ import path from "node:path";
 import { ensureStorageDirs } from "../config.js";
 import { commitIndexChange } from "./audit.js";
 import { normalizeText, nowIso, randomId } from "./ids.js";
-import { listOkfFiles, nodeIdToPath, readOkfNode, writeOkfNode } from "./okf.js";
-import { scopeSql, type ScopeSpec } from "./scope.js";
+import { listOkfFiles, nodeIdToPath, readOkfNode, writeOkfNode, normalizeConnection } from "./okf.js";
+import { scopeSql, scopeOf, type ScopeSpec } from "./scope.js";
 import { nodeExists, openDatabase, runTransaction, upsertNode, upsertProposal, type NexusDatabase } from "../storage/sqlite.js";
 import type { OkfConnection, OkfMetadata, Proposal } from "../types/schema.js";
 
@@ -62,8 +62,17 @@ export function detectSimilarNodes(
   const rows = db.prepare(`SELECT id, name FROM nodes WHERE id <> ? AND ${scopeFilter.clause}`)
     .all(candidate.id, ...scopeFilter.params) as Array<{ id: string; name: string }>;
   const aliases = candidate.aliases ?? [];
+  const candidateScope = scopeOf(candidate.id);
   const matches: Array<{ id: string; name: string; score: number; reason: string }> = [];
   for (const row of rows) {
+    // Similarity proposals must stay within the same plane: a `user/...` node
+    // should not be merged with a legacy-global node just because retrieval
+    // happens to surface both.
+    const rowScope = scopeOf(row.id);
+    const samePlane = candidateScope === null
+      ? rowScope === null
+      : rowScope !== null && candidateScope.type === rowScope.type && candidateScope.projectId === rowScope.projectId;
+    if (!samePlane) continue;
     if (isSuppressedPair(db, candidate.id, row.id)) continue;
     const score = Math.max(similarity(candidate.name, row.name), ...aliases.map((alias) => similarity(alias, row.name)), 0);
     if (score >= threshold) {
@@ -106,6 +115,19 @@ function markProposal(db: NexusDatabase, proposal: Proposal, status: Proposal["s
   upsertProposal(db, updated);
   fs.writeFileSync(proposalPath(updated.id), JSON.stringify(updated, null, 2), "utf8");
   return updated;
+}
+
+/** Reject every pending proposal whose payload references `nodeId` (used when a
+ * node is deleted, so no dangling merge/relation review can be decided later). */
+export function rejectProposalsReferencing(db: NexusDatabase, nodeId: string): number {
+  let rejected = 0;
+  for (const proposal of listProposals("pending", db)) {
+    if (JSON.stringify(proposal.payload).includes(`"${nodeId}"`)) {
+      markProposal(db, proposal, "rejected");
+      rejected += 1;
+    }
+  }
+  return rejected;
 }
 
 /** Remove a relation edge from OKF + SQLite and commit (PRD §3.6.3 删除关系). */
@@ -300,6 +322,29 @@ export function mergeNodes(
   return { merged: sourceId, into: targetId, edges_rewritten: edgesRewritten, source_deleted: sourceDeleted };
 }
 
+function applyConflictEdge(db: NexusDatabase, proposal: Proposal, relation: string): void {
+  const sourceId = String(proposal.payload.source_id ?? "");
+  const targetId = String(proposal.payload.target_id ?? "");
+  if (!sourceId || !targetId) throw new Error("conflict_review requires source_id and target_id");
+  if (!nodeExists(db, sourceId) || !nodeExists(db, targetId)) {
+    throw new Error("conflict_review references a missing node");
+  }
+  const node = readOkfNode(sourceId);
+  if (!node.metadata.connections.some((c) => c.target === targetId && c.relation === relation)) {
+    node.metadata.connections.push(normalizeConnection({
+      target: targetId,
+      relation,
+      confidence: 1,
+      weight: 1,
+      evidence: [{ source: "human_conflict_review" }]
+    }));
+    node.metadata.updated_at = nowIso();
+    writeOkfNode(node);
+    runTransaction(db, () => upsertNode(db, node));
+    commitIndexChange(`feat(index): conflict ${relation} ${sourceId} -> ${targetId}`);
+  }
+}
+
 export function decideProposal(id: string, action: string, db: NexusDatabase = openDatabase()): Proposal {
   const row = db.prepare("SELECT * FROM proposals WHERE id = ?").get(id) as Record<string, unknown> | undefined;
   if (!row) throw new Error(`Proposal not found: ${id}`);
@@ -311,6 +356,21 @@ export function decideProposal(id: string, action: string, db: NexusDatabase = o
     created_at: String(row.created_at),
     decided_at: row.decided_at ? String(row.decided_at) : null
   };
+
+  if (proposal.type === "conflict_review") {
+    if (action === "keep_contradiction") {
+      applyConflictEdge(db, proposal, "contradict");
+      return markProposal(db, proposal, "applied");
+    }
+    if (action === "supersede") {
+      applyConflictEdge(db, proposal, "supersedes");
+      return markProposal(db, proposal, "applied");
+    }
+    if (action === "dismiss_conflict") {
+      return markProposal(db, proposal, "rejected");
+    }
+    throw new Error(`conflict_review supports keep_contradiction, supersede, dismiss_conflict; got ${action}`);
+  }
 
   if (action === "keep_independent") {
     const left = String(proposal.payload.source_id ?? proposal.payload.new_id ?? "");

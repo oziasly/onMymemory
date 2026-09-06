@@ -43,7 +43,7 @@ describe("facade tools", () => {
   it("nexus_remember settles a fact", () => {
     const db = openDatabase();
     const r = facadeDispatch("nexus_remember", { statement: "门面工具用于降低上下文占用。", parent_hubs: ["projects/nexusmemory"] }, db) as { id: string };
-    expect(r.id).toContain("claim/");
+    expect(r.id).toContain("projects/nexusmemory/");
     db.close();
   });
 

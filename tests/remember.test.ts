@@ -63,3 +63,43 @@ describe("statementToName", () => {
     expect(name.length).toBeLessThanOrEqual(49);
   });
 });
+
+describe("remember scoped ids", () => {
+  it("honors explicit id", () => {
+    const db = openDatabase();
+    const r = remember({
+      statement: "用户偏好深色主题。",
+      id: "user/dark_mode",
+      type: "decision"
+    }, { client: "test" }, db);
+    expect(r.id).toBe("user/dark_mode");
+    expect(readOkfNode(r.id).metadata.id).toBe("user/dark_mode");
+    db.close();
+  });
+
+  it("derives a project id from scope and canonicalizes the project name", () => {
+    const db = openDatabase();
+    const r = remember({
+      statement: "项目使用 BLE 唤醒热点连接相机。",
+      scope: "project:AirPods-to-Pocket3",
+      type: "claim"
+    }, { client: "test" }, db);
+    expect(r.id.startsWith("projects/airpods_to_pocket3/")).toBe(true);
+    const node = readOkfNode(r.id);
+    expect(node.metadata.id.startsWith("projects/airpods_to_pocket3/")).toBe(true);
+    db.close();
+  });
+
+  it("derives a project id from a project parent hub and canonicalizes it", () => {
+    const db = openDatabase();
+    const r = remember({
+      statement: "项目迁移后使用统一路径。",
+      parent_hubs: ["projects/AirPods-to-Pocket3"],
+      type: "claim"
+    }, { client: "test" }, db);
+    expect(r.id.startsWith("projects/airpods_to_pocket3/")).toBe(true);
+    const node = readOkfNode(r.id);
+    expect(node.metadata.parent_hubs).toContain("projects/airpods_to_pocket3");
+    db.close();
+  });
+});
