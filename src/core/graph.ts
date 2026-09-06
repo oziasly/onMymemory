@@ -88,7 +88,11 @@ export function searchNodes(db: NexusDatabase, query: string, limit = 10, scope?
   const normalized = normalizeText(query);
   if (!normalized) return [];
   const candidates: SearchCandidate[] = [];
-  const scopeFilter = scopeSql(scope);
+  // Qualify the filter column: the FTS query joins node_fts (which also has an
+  // `id` column) with nodes, so a bare `id` in the scope clause is ambiguous
+  // and SQLite throws "ambiguous column name: id" — silently killing scoped
+  // FTS recall. Every query here aliases nodes as `n`, so filter on `n.id`.
+  const scopeFilter = scopeSql(scope, "n.id");
 
   const exact = db.prepare(`SELECT n.id, n.name, n.type${NODE_QUALITY_COLUMNS} FROM nodes n WHERE (n.id = ? OR lower(n.name) = lower(?)) AND ${scopeFilter.clause}`)
     .all(query, query, ...scopeFilter.params) as NodeRow[];

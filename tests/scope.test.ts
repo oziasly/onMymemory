@@ -73,6 +73,38 @@ describe("scope-aware retrieval", () => {
     db.close();
   });
 
+  it("scoped search still recalls via FTS when only FTS matches", () => {
+    // Regression: the scope clause used a bare `id`, which is ambiguous in the
+    // FTS query (node_fts.id vs nodes.id); the swallowed "ambiguous column
+    // name: id" error silently dropped the entire FTS path under any scope.
+    const db = openDatabase();
+    // "缆缠"/"笔人" are bigrams spanning word boundaries inside the aliases
+    // (光缆缠废 / 洋笔人岸). They exist only in the FTS bigrams column: not a
+    // name/id substring (LIKE misses), not an exact alias (alias equality
+    // misses) — so the only path that can surface these nodes is FTS.
+    // Note: summary-only CJK words are still not recallable (bigrams cover
+    // name+aliases only) — tracked separately as the CJK recall defect.
+    createNode(
+      { type: "concept", id: "projects/alpha/quantum", name: "量子纠缠调度器", aliases: ["光缆缠废"], summary: "只被全文检索召回的独特概念" },
+      {},
+      db
+    );
+    createNode(
+      { type: "concept", id: "user/quantum_priv", name: "量子个人笔记", aliases: ["洋笔人岸"], summary: "用户平面里的独有概念" },
+      {},
+      db
+    );
+
+    const alpha = searchNodes(db, "缆缠", 10, "project:alpha");
+    expect(alpha.map((c) => c.id)).toContain("projects/alpha/quantum");
+    expect(alpha.map((c) => c.id)).not.toContain("user/quantum_priv");
+
+    const user = searchNodes(db, "笔人", 10, "user");
+    expect(user.map((c) => c.id)).toContain("user/quantum_priv");
+    expect(user.map((c) => c.id)).not.toContain("projects/alpha/quantum");
+    db.close();
+  });
+
   it("similarity detection is isolated per scope", () => {
     const db = openDatabase();
     remember({ statement: "项目 X 的默认语言是 TypeScript。", name: "项目默认语言", type: "decision" }, {}, db);
