@@ -253,6 +253,30 @@ Installable bundle (needs pnpm):
 dsh plugin --profile web add /Users/oziaslyz/Documents/onMymemory/dsh-plugin
 ```
 
+### Load by default on every `dsh web` start
+
+`--patch` is a per-invocation overlay — dsh composes layers in the order
+bundles → profile patch → home patch → `--patch`, and does not remember CLI
+patches. To make the plugin load by default, put the same insert into dsh's
+**profile patch layer** (`~/.dsh/profiles/web/cordis.patch.yml`); it is
+applied on every start and watched by HMR (editing the file hot-reloads the
+composition — no restart needed, though code changes still require
+`npm run build` because the plugin imports compiled `dist/`):
+
+```yaml
+# ~/.dsh/profiles/web/cordis.patch.yml
+- insert:
+    - id: nexusmemory
+      name: /Users/oziaslyz/Documents/onMymemory/dsh-plugin/index.js
+      config:
+        storageRoot: /Users/oziaslyz/Documents/onMymemory
+        toolTimeoutMs: 60000
+        # project: my-project   # declare the current project id (optional)
+```
+
+Alternatives: `~/.dsh/cordis.patch.yml` (applies to every profile) or a real
+bundle install via `dsh plugin --profile web add` (needs pnpm).
+
 Plugin config: `storageRoot` (defaults to `NEXUS_ROOT` or the dsh working directory) and
 `toolTimeoutMs` (default 60000).
 
