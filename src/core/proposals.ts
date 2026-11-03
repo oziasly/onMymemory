@@ -30,6 +30,213 @@ export function isSuppressedPair(db: NexusDatabase, left: string, right: string)
   return Boolean(db.prepare("SELECT 1 FROM suppressed_pairs WHERE left_node = ? AND right_node = ?").get(a, b));
 }
 
+/**
+ * Persist a human ruling into the graph instead of only into SQLite.
+ *
+ * `delete_node` deletes the workspace file but Git history keeps the text, and
+ * `storage/nexus.db` is documented as throwaway; a ruling that lives only in
+ * `suppressed_pairs` therefore disappears on `rm nexus.db && rebuild-index`
+ * (measured: 1 -> 0). Negative knowledge - "these two are not the same thing" -
+ * is exactly what stops the system from nagging again, so it has to survive.
+ *
+ * The edge is written to the OKF node (source of truth) and committed; the
+ * SQLite row stays as a fast lookup cache and is rebuilt from these edges.
+ */
+export function recordDistinctPair(
+  db: NexusDatabase,
+  left: string,
+  right: string,
+  detail: { reason?: string; decidedBy?: string } = {}
+): boolean {
+  recordSuppressedPair(db, left, right);
+  let node: ReturnType<typeof readOkfNode>;
+  try {
+    node = readOkfNode(left);
+  } catch {
+    return false;
+  }
+  const already = node.metadata.connections.some(
+    (connection) => connection.target === right && connection.relation === "distinct_from"
+  );
+  if (already) return false;
+  node.metadata.connections.push(
+    normalizeConnection({
+      target: right,
+      relation: "distinct_from",
+      confidence: 1,
+      weight: 1,
+      evidence: [{ source: detail.decidedBy ?? "human_conflict_review", locator: detail.reason ?? "kept independent" }]
+    })
+  );
+  node.metadata.updated_at = nowIso();
+  writeOkfNode(node);
+  runTransaction(db, () => upsertNode(db, node));
+  commitIndexChange(`feat(index): distinct_from ${left} ~ ${right}`);
+  return true;
+}
+
+/** True when a human already ruled that these two are different subjects. */
+export function hasDistinctEdge(db: NexusDatabase, left: string, right: string): boolean {
+  try {
+    const row = db
+      .prepare(
+        `SELECT 1 AS hit FROM edges
+         WHERE relation_type = 'distinct_from'
+           AND ((source = ? AND target = ?) OR (source = ? AND target = ?))
+         LIMIT 1`
+      )
+      .get(left, right, right, left) as { hit: number } | undefined;
+    return Boolean(row);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Rebuild the `suppressed_pairs` cache from `distinct_from` edges.
+ *
+ * Called after `rebuild_index` so that deleting the SQLite file no longer
+ * erases human rulings: the edges live in Markdown, the table is derived.
+ */
+export function rebuildSuppressedPairs(db: NexusDatabase): number {
+  db.prepare("DELETE FROM suppressed_pairs").run();
+  const rows = db
+    .prepare(`SELECT source, target FROM edges WHERE relation_type = 'distinct_from'`)
+    .all() as Array<{ source: string; target: string }>;
+  const insert = db.prepare("INSERT OR IGNORE INTO suppressed_pairs (left_node, right_node) VALUES (?, ?)");
+  for (const row of rows) {
+    const [a, b] = [row.source, row.target].sort();
+    insert.run(a, b);
+  }
+  return rows.length;
+}
+
+/**
+ * Group pending conflict reviews into "plans" so a human rules per subject
+ * instead of per row (mnemon's reconciliation idea, scaled down).
+ *
+ * A plan is only a view: it never changes anything. Grouping key is the conflict
+ * slot when the new detector produced one ("port", "hostname" ...), otherwise the
+ * subject pair, which is how legacy rows from the old detector cluster.
+ */
+export type ConflictPlan = {
+  key: string;
+  kind: "slot" | "subject" | "legacy";
+  count: number;
+  newest: string;
+  oldest: string;
+  items: Array<{ id: string; source_id: string; target_id: string; reason: string }>;
+};
+
+export function planConflicts(db: NexusDatabase = openDatabase(), sampleSize = 5): ConflictPlan[] {
+  const rows = db
+    .prepare(`SELECT * FROM proposals WHERE type = 'conflict_review' AND status = 'pending' ORDER BY created_at ASC`)
+    .all() as Array<Record<string, unknown>>;
+
+  const plans = new Map<string, ConflictPlan>();
+  for (const row of rows) {
+    const payload = JSON.parse(String(row.payload_json)) as Record<string, unknown>;
+    const slot = typeof payload.slot === "string" ? payload.slot : "";
+    const legacy = !slot && payload.overlap !== undefined;
+    const subject = normalizeText(`${String(payload.source_name ?? "")} ${String(payload.target_name ?? "")}`)
+      .split(" ")
+      .slice(0, 3)
+      .join(" ");
+    const key = slot ? `slot:${slot}` : legacy ? "legacy:overlap-heuristic" : `subject:${subject}`;
+    const kind: ConflictPlan["kind"] = slot ? "slot" : legacy ? "legacy" : "subject";
+    const createdAt = String(row.created_at);
+    const plan = plans.get(key) ?? {
+      key,
+      kind,
+      count: 0,
+      newest: createdAt,
+      oldest: createdAt,
+      items: []
+    };
+    plan.count += 1;
+    if (createdAt > plan.newest) plan.newest = createdAt;
+    if (createdAt < plan.oldest) plan.oldest = createdAt;
+    if (plan.items.length < sampleSize) {
+      plan.items.push({
+        id: String(row.id),
+        source_id: String(payload.source_id ?? ""),
+        target_id: String(payload.target_id ?? ""),
+        reason: String(payload.reason ?? "")
+      });
+    }
+    plans.set(key, plan);
+  }
+  return [...plans.values()].sort((a, b) => b.count - a.count);
+}
+
+/**
+ * Rewrite the JSON mirror from SQLite.
+ *
+ * Proposals are stored twice: the `proposals` table (what every reader uses) and
+ * one JSON file per proposal (a human-readable mirror). The mirror is not
+ * transactional with the table, so it can drift - measured in this repo: files
+ * said 438 pending while the table said 296. Readers never depend on the files,
+ * but a stale mirror is a trap for anyone counting with `ls`, so bulk operations
+ * resync it afterwards.
+ */
+export function resyncProposalFiles(db: NexusDatabase = openDatabase()): number {
+  const rows = db.prepare("SELECT * FROM proposals").all() as Array<Record<string, unknown>>;
+  let written = 0;
+  for (const row of rows) {
+    const proposal: Proposal = {
+      id: String(row.id),
+      type: String(row.type),
+      status: row.status as Proposal["status"],
+      payload: JSON.parse(String(row.payload_json)),
+      created_at: String(row.created_at),
+      decided_at: row.decided_at ? String(row.decided_at) : null
+    };
+    fs.writeFileSync(proposalPath(proposal.id), JSON.stringify(proposal, null, 2), "utf8");
+    written += 1;
+  }
+  return written;
+}
+
+/**
+ * Dismiss legacy conflict noise in bulk.
+ *
+ * Rows written by the old heuristic carry `overlap` and no `slot`. The current
+ * detector compares subjects and single-valued slots, so it will not regenerate
+ * them; dismissing them clears the queue without pretending a judgement was
+ * made. Real conflicts (with a slot) are left for a human, and dismissing them
+ * individually still records a `distinct_from` edge.
+ */
+export function bulkDismissLegacyConflicts(
+  db: NexusDatabase = openDatabase()
+): { dismissed: number; remaining: number } {
+  const rows = db
+    .prepare(`SELECT * FROM proposals WHERE type = 'conflict_review' AND status = 'pending'`)
+    .all() as Array<Record<string, unknown>>;
+
+  let dismissed = 0;
+  let remaining = 0;
+  for (const row of rows) {
+    const payload = JSON.parse(String(row.payload_json)) as Record<string, unknown>;
+    const isLegacy = payload.slot === undefined && payload.overlap !== undefined;
+    if (!isLegacy) {
+      remaining += 1;
+      continue;
+    }
+    const proposal: Proposal = {
+      id: String(row.id),
+      type: "conflict_review",
+      status: "pending",
+      payload,
+      created_at: String(row.created_at),
+      decided_at: null
+    };
+    markProposal(db, proposal, "rejected");
+    dismissed += 1;
+  }
+  if (dismissed > 0) resyncProposalFiles(db);
+  return { dismissed, remaining };
+}
+
 function levenshtein(a: string, b: string): number {
   const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)]);
   for (let j = 1; j <= b.length; j += 1) dp[0][j] = j;
@@ -367,6 +574,11 @@ export function decideProposal(id: string, action: string, db: NexusDatabase = o
       return markProposal(db, proposal, "applied");
     }
     if (action === "dismiss_conflict") {
+      const left = String(proposal.payload.source_id ?? "");
+      const right = String(proposal.payload.target_id ?? "");
+      // "Not a conflict" is knowledge: write it into the graph so the pair is
+      // never raised again, even after the index is rebuilt from scratch.
+      if (left && right) recordDistinctPair(db, left, right, { reason: "dismissed by human" });
       return markProposal(db, proposal, "rejected");
     }
     throw new Error(`conflict_review supports keep_contradiction, supersede, dismiss_conflict; got ${action}`);
@@ -375,7 +587,7 @@ export function decideProposal(id: string, action: string, db: NexusDatabase = o
   if (action === "keep_independent") {
     const left = String(proposal.payload.source_id ?? proposal.payload.new_id ?? "");
     const right = String(proposal.payload.target_id ?? proposal.payload.existing_id ?? "");
-    if (left && right) recordSuppressedPair(db, left, right);
+    if (left && right) recordDistinctPair(db, left, right, { reason: "kept independent by human" });
     return markProposal(db, proposal, "rejected");
   }
 

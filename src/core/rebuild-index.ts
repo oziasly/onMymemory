@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import { getPaths } from "../config.js";
 import { listOkfFiles, readOkfNode, validateOkfNode } from "./okf.js";
+import { rebuildSuppressedPairs } from "./proposals.js";
 import {
   clearIndexTables,
   openDatabase,
@@ -19,6 +20,8 @@ export type ValidationIssue = {
 
 export type RebuildResult = {
   nodes: number;
+  /** distinct_from edges restored into the suppression cache. */
+  suppressed_pairs: number;
   issues: ValidationIssue[];
 };
 
@@ -97,8 +100,13 @@ export function rebuildIndex(db: NexusDatabase = openDatabase()): RebuildResult 
     }
   });
 
+  // Human rulings must survive a rebuild: `suppressed_pairs` is derived from the
+  // `distinct_from` edges in Markdown, never the other way around.
+  const restored = rebuildSuppressedPairs(db);
+
   return {
     nodes: nodes.length,
+    suppressed_pairs: restored,
     issues: [...issues, ...validateIndex(db)]
   };
 }

@@ -1,7 +1,7 @@
 import { listOkfFiles, normalizeConnection, readOkfNode, writeOkfNode } from "./okf.js";
 import { normalizeText, nowIso } from "./ids.js";
 import { nodeInScope, scopeSpecOf } from "./scope.js";
-import { createProposal } from "./proposals.js";
+import { createProposal, hasDistinctEdge, isSuppressedPair } from "./proposals.js";
 import { runTransaction, upsertNode, type NexusDatabase } from "../storage/sqlite.js";
 import type { OkfNodeType } from "../types/schema.js";
 
@@ -378,7 +378,7 @@ export function isNearIdenticalNegation(left: string, right: string, threshold =
 const KNOWLEDGE_TYPES: ReadonlySet<string> = new Set(["claim", "decision", "concept"]);
 
 export function detectConflictCandidates(
-  _db: NexusDatabase,
+  db: NexusDatabase,
   candidate: ConflictSubject
 ): ConflictCandidate[] {
   // Files, hubs, assets and projects are organizational nodes, not assertions.
@@ -419,6 +419,13 @@ export function detectConflictCandidates(
     const existingNode = { name: existing.name, parent_hubs: existing.parent_hubs, facts: existingFacts };
 
     if (!sameSubject(candidateNode, existingNode)) continue;
+
+    // A human already ruled on this pair ("these are not the same thing"). The
+    // judgement lives in the graph as a distinct_from edge; the SQLite table is
+    // only a cache of it, so check both and honour the ruling.
+    if (hasDistinctEdge(db, candidate.id, existing.id) || isSuppressedPair(db, candidate.id, existing.id)) {
+      continue;
+    }
 
     // --- Rule 1: single-valued slot mismatch ---------------------------------
     // Facts are only comparable when they belong to the same owner: "macOS
