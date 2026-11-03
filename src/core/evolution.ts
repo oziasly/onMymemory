@@ -83,6 +83,7 @@ export function createNode(input: CreateNodeInput, source: MutationSource = {}, 
   path: string;
   similar_proposals: number;
   conflict_proposals: number;
+  superseded_edges: number;
 } {
   ensureIndexGitRepo();
   const id = input.id ?? safeNodeIdFromName(input.name, input.type.replace("/", "_"));
@@ -117,15 +118,25 @@ export function createNode(input: CreateNodeInput, source: MutationSource = {}, 
           reason: match.reason
         }, db);
       }
-      const conflictProposals = raiseConflictProposals(db, {
+      const conflicts = raiseConflictProposals(db, {
         id,
         name: input.name,
         summary: input.summary,
         type: input.type,
-        parent_hubs: input.parent_hubs ?? []
+        parent_hubs: input.parent_hubs ?? [],
+        confidence: input.confidence,
+        source_type: input.source_type,
+        verified_by: input.verified_by,
+        created_at: metadata.created_at
       });
       commitIndexChange(`feat(index): create ${id} from ${source.session ?? "local_session"}`);
-      return { id, path: filePath, similar_proposals: similar.length, conflict_proposals: conflictProposals };
+      return {
+        id,
+        path: filePath,
+        similar_proposals: similar.length,
+        conflict_proposals: conflicts.proposals,
+        superseded_edges: conflicts.superseded
+      };
     });
     finishMutation(db, mutationId, "committed");
     return result;
@@ -372,7 +383,14 @@ export function remember(
   input: RememberInput,
   source: MutationSource = {},
   db: NexusDatabase = openDatabase()
-): { id: string; path: string; similar_proposals: number; conflict_proposals: number; reused?: boolean } {
+): {
+  id: string;
+  path: string;
+  similar_proposals: number;
+  conflict_proposals: number;
+  superseded_edges: number;
+  reused?: boolean;
+} {
   const statement = input.statement.trim();
   if (!statement) throw new Error("remember requires a non-empty statement");
   const type = input.type ?? "claim";
@@ -380,7 +398,14 @@ export function remember(
   const explicitId = input.id?.trim();
   const id = explicitId ? explicitId : safeNodeIdFromName(name, rememberIdPrefix(input));
   if (nodeExists(db, id)) {
-    return { id, path: nodeIdToPath(id), similar_proposals: 0, conflict_proposals: 0, reused: true };
+    return {
+      id,
+      path: nodeIdToPath(id),
+      similar_proposals: 0,
+      conflict_proposals: 0,
+      superseded_edges: 0,
+      reused: true
+    };
   }
   return createNode({
     id,
