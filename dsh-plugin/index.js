@@ -18,7 +18,8 @@
  *   算好后缓存，provider 只读缓存。
  */
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, statSync } from "node:fs";
+import zlib from "node:zlib";
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -262,7 +263,10 @@ async function applyPlugin(ctx, rawConfig) {
     const resolveScope = (session, db) => {
       if (config.project) return { scope: `project:${config.project}`, projectId: config.project };
       if (!config.projectFromWorkspace) return { scope: undefined, projectId: undefined };
-      const pid = deriveProjectId(session?.header?.cwd, config.projectMap);
+      // 不同版本的宿主把 cwd 放在不同位置；逐个兜底，最后才放弃。
+      const cwd =
+        session?.header?.cwd ?? session?.cwd ?? session?.meta?.cwd ?? cwdFromSessionLog(session?.id) ?? null;
+      const pid = deriveProjectId(cwd, config.projectMap);
       if (!pid) return { scope: undefined, projectId: undefined };
       // 新工作区就自动开一个项目平面（锚点由 createNode 补建）。目录名与想要的
       // 项目 id 不一致时用 projectMap 覆盖，而不是靠系统猜。
@@ -273,7 +277,7 @@ async function applyPlugin(ctx, rawConfig) {
           .get(`projects/${pid}`, `projects/${pid}/%`);
         if (!exists) {
           ctx.logger?.info?.(
-            `[nexusmemory] 新工作区 ${session?.header?.cwd ?? "?"} → 建立项目平面 projects/${pid}（目录名与既有 id 不一致时可配 projectMap 覆盖）`
+            `[nexusmemory] 新工作区 ${cwd ?? "?"} → 建立项目平面 projects/${pid}（目录名与既有 id 不一致时可配 projectMap 覆盖）`
           );
         }
       }
@@ -296,6 +300,21 @@ async function applyPlugin(ctx, rawConfig) {
           maxNodes: config.injectMaxNodes
         });
         if (!block.text) {
+          // 查询没命中时也要有"项目在还是不在"的信息：用空查询重建一次
+          // （buildMemoryBlock 会给项目行 + 条目数），否则整块会消失。
+          if (currentScope?.projectId) {
+            const profileOnly = buildMemoryBlock(openDatabase(), "", {
+              scope: currentScope.scope,
+              projectId: currentScope.projectId,
+              budgetTokens: config.injectBudget,
+              maxNodes: config.injectMaxNodes
+            });
+            if (profileOnly.text) {
+              memory = profileOnly;
+              if (config.log) diag(`refresh: query=${query.slice(0, 24)} → profile-only ${profileOnly.text.length}chars`);
+              return;
+            }
+          }
           memory = { text: "", hash: "", tokens: 0 };
           return;
         }
@@ -349,6 +368,44 @@ async function applyPlugin(ctx, rawConfig) {
     }
 
     // 采集层 + 刷新触发：user/message 既是最新的检索 query，也是候选事实来源。
+    /**
+     * 从会话日志里读 cwd。
+     *
+     * DSH 把会话存在 `~/.dsh/sessions/<workspace>/<sessionId>/*.zstd`，第一帧就是
+     * 带 `cwd` 的 session 头。宿主的事件对象不一定带 header，这里按 session id
+     * 反查一次并缓存——只解第一帧（`zstdDecompressSync` 正好只解第一帧）。
+     */
+    const cwdCache = new Map();
+    const cwdFromSessionLog = (sessionId) => {
+      if (!sessionId) return null;
+      if (cwdCache.has(sessionId)) return cwdCache.get(sessionId);
+      const root = process.env.NEXUS_SESSIONS_ROOT ?? join(homedir(), ".dsh", "sessions");
+      let found = null;
+      try {
+        for (const workspace of readdirSync(root)) {
+          const dir = join(root, workspace, String(sessionId));
+          try {
+            if (!statSync(dir).isDirectory()) continue;
+          } catch {
+            continue;
+          }
+          const file = readdirSync(dir).find((name) => name.endsWith(".zstd"));
+          if (!file) continue;
+          const raw = zlib.zstdDecompressSync(readFileSync(join(dir, file))).toString("utf8");
+          const firstLine = raw.split("\n").find((line) => line.trim().startsWith("{"));
+          if (!firstLine) continue;
+          const header = JSON.parse(firstLine);
+          if (typeof header.cwd === "string") found = header.cwd;
+          break;
+        }
+      } catch {
+        found = null;
+      }
+      cwdCache.set(sessionId, found);
+      return found;
+    };
+
+    let diagEventCount = 0;
     const seenCapture = new Set();
     const captureModule = config.capture === "off"
       ? null
@@ -380,6 +437,15 @@ async function applyPlugin(ctx, rawConfig) {
     const disposeEvent = ctx.on?.("session/event", (session, event) => {
       const type = event?.type;
       if (type === "user/message") {
+        if (diagEventCount < 3) {
+          diagEventCount += 1;
+          const cwd =
+            session?.header?.cwd ?? session?.cwd ?? session?.meta?.cwd ?? cwdFromSessionLog(session?.id) ?? null;
+          diag(
+            `event#${diagEventCount}: keys=${Object.keys(session ?? {}).join(",")} cwd=${cwd} ` +
+              `scope=${config.project ? "project" : config.projectFromWorkspace ? "workspace" : "all"}`
+          );
+        }
         const message = event?.message ?? event;
         // 别的插件注入的消息不作为捕获来源（防回声）。
         const sourceKind = String(message?.source?.kind ?? "");
@@ -389,6 +455,7 @@ async function applyPlugin(ctx, rawConfig) {
         // 每轮按会话的工作区刷新作用域（同一进程里可能切换工作区）。
         const db = openDatabase();
         currentScope = resolveScope(session, db);
+        if (diagEventCount <= 3) diag(`resolved: pid=${currentScope?.projectId ?? "-"} scope=${currentScope?.scope ?? "-"}`);
         refresh(text.slice(0, 200));
         capture(text, String(session?.id ?? "default"));
       }
