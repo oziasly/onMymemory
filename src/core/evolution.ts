@@ -85,6 +85,9 @@ export type CreateNodeInput = {
   confidence?: number;
   source_type?: string;
   verified_by?: string;
+  /** 过程性记忆（type=procedure）专用。 */
+  steps?: string[];
+  preconditions?: string[];
 };
 
 export function createNode(input: CreateNodeInput, source: MutationSource = {}, db: NexusDatabase = openDatabase()): {
@@ -113,7 +116,9 @@ export function createNode(input: CreateNodeInput, source: MutationSource = {}, 
         asset: input.asset,
         confidence: input.confidence,
         source_type: input.source_type,
-        verified_by: input.verified_by
+        verified_by: input.verified_by,
+        steps: input.steps,
+        preconditions: input.preconditions
       });
       const node = { metadata, content: `# ${input.name}\n\n${input.summary.trim()}\n` };
       const similar = detectSimilarNodes(db, { id, name: input.name, aliases: input.aliases }, 0.85, scopeSpecOf(id));
@@ -140,7 +145,7 @@ export function createNode(input: CreateNodeInput, source: MutationSource = {}, 
         verified_by: input.verified_by,
         created_at: metadata.created_at
       });
-      commitIndexChange(`feat(index): create ${id} from ${source.session ?? "local_session"}`);
+      commitIndexChange(`feat(index): create ${id} from ${source.session ?? "local_session"}`, [filePath]);
       return {
         id,
         path: filePath,
@@ -196,7 +201,7 @@ export function updateNode(
       }
       writeOkfNode(node);
       runTransaction(db, () => upsertNode(db, node));
-      commitIndexChange(`feat(index): update ${id} from ${source.session ?? "local_session"}`);
+      commitIndexChange(`feat(index): update ${id} from ${source.session ?? "local_session"}`, [nodeIdToPath(id)]);
       return { id, path: filePath };
     });
     finishMutation(db, mutationId, "committed");
@@ -270,7 +275,11 @@ export function deleteNode(
       //    dangling merge/relation review can be decided later.
       const rejectedProposals = rejectProposalsReferencing(db, id);
 
-      commitIndexChange(`feat(index): delete ${id} from ${source.session ?? "local_session"}`);
+      // 删除会连带改写引用者，所以提交这些路径（文件已不存在时 git 仍会记录删除）。
+      commitIndexChange(`feat(index): delete ${id} from ${source.session ?? "local_session"}`, [
+        filePath,
+        ...touched.map((referrerId) => nodeIdToPath(referrerId))
+      ]);
       return { id, path: filePath, removed_edges: removedEdges, updated_referrers: updatedReferrers, rejected_proposals: rejectedProposals };
     });
     finishMutation(db, mutationId, "committed");
@@ -474,4 +483,36 @@ export function remember(
     source_type: input.source_type ?? "conversation",
     verified_by: input.verified_by ?? "none"
   }, { ...source, reason: input.reason ?? source.reason }, db);
+}
+
+/**
+ * 记录一次过程性记忆的使用结果（F6）。
+ *
+ * 成功就 +success_count，失败就 +failure_count；失败次数明显高于成功次数时，
+ * 检索排序里会被降权（见 graph.ts 的质量惩罚），而不是被删除——"这条路走不通"
+ * 本身也是知识。
+ */
+export function recordProcedureOutcome(
+  id: string,
+  ok: boolean,
+  source: MutationSource = {},
+  db: NexusDatabase = openDatabase()
+): { id: string; success_count: number; failure_count: number } {
+  const node = readOkfNode(id);
+  if (node.metadata.type !== "procedure") {
+    throw new Error(`recordProcedureOutcome requires a procedure node, got type=${node.metadata.type}`);
+  }
+  const filePath = nodeIdToPath(id);
+  const result = withLock(db, `file:${filePath}`, "okf_file", id, () => {
+    const success = (node.metadata.success_count ?? 0) + (ok ? 1 : 0);
+    const failure = (node.metadata.failure_count ?? 0) + (ok ? 0 : 1);
+    node.metadata.success_count = success;
+    node.metadata.failure_count = failure;
+    node.metadata.updated_at = nowIso();
+    writeOkfNode(node);
+    runTransaction(db, () => upsertNode(db, node));
+    return { id, success_count: success, failure_count: failure };
+  });
+  commitIndexChange(`feat(index): record procedure ${id} ${ok ? "success" : "failure"}`, [filePath]);
+  return result;
 }

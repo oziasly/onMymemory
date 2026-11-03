@@ -178,6 +178,21 @@ CREATE INDEX IF NOT EXISTS idx_activation_events_created ON activation_events(cr
       db.exec("CREATE VIRTUAL TABLE node_fts USING fts5(id UNINDEXED, name, aliases, summary, bigrams)");
     }
   }
+
+  ensureNodeNameColumns(db);
+}
+
+/**
+ * 相似度检测的热循环要在 1000 节点上跑，逐行 normalizeText（NFKC + 正则）就占了
+ * 十几毫秒。把"归一化名 + 长度"存成列，查询时直接用，循环里只做长度比较与
+ * 必要的 Levenshtein。
+ */
+function ensureNodeNameColumns(db: NexusDatabase): void {
+  const columns = db.prepare("PRAGMA table_info(nodes)").all() as Array<{ name: string }>;
+  const names = new Set(columns.map((column) => column.name));
+  if (!names.has("name_norm")) db.exec("ALTER TABLE nodes ADD COLUMN name_norm TEXT");
+  if (!names.has("name_len")) db.exec("ALTER TABLE nodes ADD COLUMN name_len INTEGER");
+  db.exec("CREATE INDEX IF NOT EXISTS idx_nodes_name_len ON nodes(name_len)");
 }
 
 export function runTransaction<T>(db: NexusDatabase, fn: () => T): T {
@@ -271,21 +286,25 @@ export function replaceNodeEdges(db: NexusDatabase, metadata: OkfMetadata): void
 export function upsertNode(db: NexusDatabase, node: OkfNode): void {
   const { metadata } = node;
   db.prepare(`
-INSERT INTO nodes (id, name, type, raw_file_path, yaml_metadata, updated_at)
-VALUES (?, ?, ?, ?, ?, ?)
+INSERT INTO nodes (id, name, type, raw_file_path, yaml_metadata, updated_at, name_norm, name_len)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET
   name = excluded.name,
   type = excluded.type,
   raw_file_path = excluded.raw_file_path,
   yaml_metadata = excluded.yaml_metadata,
-  updated_at = excluded.updated_at
+  updated_at = excluded.updated_at,
+  name_norm = excluded.name_norm,
+  name_len = excluded.name_len
 `).run(
     metadata.id,
     metadata.name,
     metadata.type,
     metadata.raw_sources[0]?.path ?? null,
     JSON.stringify(metadata),
-    metadata.updated_at
+    metadata.updated_at,
+    normalizeText(metadata.name),
+    normalizeText(metadata.name).length
   );
   replaceAliases(db, metadata);
   insertFts(db, metadata, node.content);

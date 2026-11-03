@@ -33,10 +33,21 @@ export type CommitResult = {
   message: string;
 };
 
-export function commitIndexChange(message: string): CommitResult {
+/**
+ * 提交索引变更。
+ *
+ * `paths` 给出时只 `git add` 这些路径：每次写入只碰一两个文件，而 `add -A`
+ * 要扫整个工作树——在 1000 节点的库上，仅这一步就随文件数线性增长。
+ * 不给 paths 时保持旧行为（全量 add），用于修复脚本这类批量场景。
+ */
+export function commitIndexChange(message: string, paths?: string[]): CommitResult {
   ensureIndexGitRepo();
   const { indexDir } = ensureStorageDirs();
-  git(["add", "-A"], indexDir);
+  if (paths && paths.length > 0) {
+    git(["add", "--", ...paths], indexDir);
+  } else {
+    git(["add", "-A"], indexDir);
+  }
   const status = git(["status", "--porcelain"], indexDir);
   if (!status) {
     return { committed: false, message };
