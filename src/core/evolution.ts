@@ -205,7 +205,7 @@ export function updateNode(
         updated_at: nowIso()
       });
       if (patch.summary !== undefined) {
-        node.content = `# ${node.metadata.name}\n\n${patch.summary.trim()}\n`;
+        node.content = `# ${node.metadata.name}\n\n${requireText(patch.summary, "summary")}\n`;
       }
       writeOkfNode(node);
       runTransaction(db, () => upsertNode(db, node));
@@ -318,25 +318,39 @@ export function addRelation(
 }
 
 export function createAnchor(
-  input: { id?: string; name: string; reason: string; child_node_ids: string[]; type?: "hub" | "project" },
+  input: {
+    id?: string;
+    name: string;
+    /** 锚点摘要。缺省时用「项目：<name>」——它只是简介，不该成为必填门槛。 */
+    reason?: string;
+    child_node_ids?: string[];
+    type?: "hub" | "project";
+  },
   source: MutationSource = {},
   db: NexusDatabase = openDatabase()
 ): { id: string; children: string[] } {
-  const id = input.id ?? safeNodeIdFromName(input.name, input.type ?? "hub");
+  const name = requireText(input.name, "name");
+  // name 形如 `projects/<pid>` 或 `user` 时，它本身就是锚点 id——不能再套一层
+  // `hub/...` 前缀，否则会造出 `hub/projects_财经调查_3f50ee0b` 这种平行锚点。
+  const normalizedName = name.trim().replace(/\s+/g, "_");
+  const looksLikePlaneId = /^(?:user|projects\/[^/]+)$/i.test(normalizedName);
+  const id = input.id ?? (looksLikePlaneId ? normalizedName : safeNodeIdFromName(name, input.type ?? "hub"));
+  const children = input.child_node_ids ?? [];
+  if (!Array.isArray(children)) throw new Error("child_node_ids must be an array of node ids");
   createNode({
     type: input.type ?? "hub",
     id,
-    name: input.name,
-    summary: input.reason
+    name,
+    summary: typeof input.reason === "string" && input.reason.trim() ? input.reason : `项目：${name}`
   }, source, db);
-  for (const childId of input.child_node_ids) {
+  for (const childId of children) {
     const child = readOkfNode(childId);
     if (!child.metadata.parent_hubs.includes(id)) {
       child.metadata.parent_hubs.push(id);
       updateNode(childId, { parent_hubs: child.metadata.parent_hubs }, source, db);
     }
   }
-  return { id, children: input.child_node_ids };
+  return { id, children };
 }
 
 export type RememberInput = {
@@ -386,7 +400,23 @@ export function statementToName(statement: string, maxChars = 48): string {
 const PLANE_HUB = /^(?:user|projects\/[a-z0-9][a-z0-9_-]*)$/i;
 
 /** 写入前的显式校验：非法输入在 API 边界就报错，而不是落成坏数据。 */
-function assertWritableNode(input: { type: string; connections?: OkfConnection[] }): void {
+/**
+ * 必填字符串校验。
+ *
+ * 缺字段时不能让它一路走到 `undefined.trim()` —— 那会抛
+ * "Cannot read properties of undefined (reading 'trim')"，调用方完全看不出是哪
+ * 个参数缺了。这里在入口就把名字点出来。
+ */
+function requireText(value: unknown, field: string, hint = ""): string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error(`${field} is required${hint ? `（${hint}）` : ""}，got ${value === undefined ? "undefined" : JSON.stringify(value)}`);
+  }
+  return value;
+}
+
+function assertWritableNode(input: { type: string; name?: string; summary?: string; connections?: OkfConnection[] }): void {
+  requireText(input.name, "name");
+  requireText(input.summary, "summary");
   if (!VALID_NODE_TYPES.has(input.type as OkfNodeType)) {
     throw new Error(
       `Unsupported node type: ${input.type}. Allowed: ${[...VALID_NODE_TYPES].join(", ")}`
