@@ -5,6 +5,7 @@ export type OkfNodeType =
   | "hub"
   | "file"
   | "decision"
+  | "observation"
   | "asset/image";
 
 export type RelationType =

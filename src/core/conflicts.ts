@@ -168,6 +168,8 @@ export function isNearIdenticalNegation(left: string, right: string, threshold =
 // Detection
 // ---------------------------------------------------------------------------
 
+// observation 由多条证据派生，不参与"断言冲突"检测——否则它会和支撑它的
+// 原始记忆互相判冲突。
 const KNOWLEDGE_TYPES: ReadonlySet<string> = new Set(["claim", "decision", "concept"]);
 
 /**

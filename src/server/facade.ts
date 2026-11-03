@@ -19,6 +19,7 @@ import { enqueueIngest, getIngestJob, retryFailedJobs, runIngestJob } from "../c
 import { inspectLocks } from "../core/locking.js";
 import { readOkfNode } from "../core/okf.js";
 import { bulkDismissLegacyConflicts, createProposal, decideProposal, listProposals, planConflicts } from "../core/proposals.js";
+import { raiseObservationProposals } from "../core/observation-lint.js";
 import { rebuildIndex, validateIndex } from "../core/rebuild-index.js";
 import { type ScopeSpec } from "../core/scope.js";
 import { type NexusDatabase } from "../storage/sqlite.js";
@@ -105,7 +106,8 @@ export const facadeToolDefinitions = [
           "suggest_anchors",
           "events",
           "plan",
-          "bulk_dismiss"
+          "bulk_dismiss",
+          "lint_observations"
         ]),
         status: { type: "string" },
         id: { type: "string" },
@@ -197,6 +199,12 @@ export function facadeDispatch(name: string, args: Record<string, unknown>, db: 
       if (action === "events") return listActivationEvents(db, args.limit !== undefined ? Number(args.limit) : 50);
       if (action === "plan") return planConflicts(db, args.sampleSize !== undefined ? Number(args.sampleSize) : 5);
       if (action === "bulk_dismiss") return bulkDismissLegacyConflicts(db);
+      if (action === "lint_observations") {
+        return raiseObservationProposals(db, {
+          minEvidence: args.minEvidence !== undefined ? Number(args.minEvidence) : 3,
+          limit: args.limit !== undefined ? Number(args.limit) : 10
+        });
+      }
       throw new Error(`nexus_review: unknown action: ${action}`);
 
     case "nexus_ingest":

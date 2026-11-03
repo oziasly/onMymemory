@@ -5,6 +5,7 @@ import { commitIndexChange } from "./audit.js";
 import { normalizeText, nowIso, randomId } from "./ids.js";
 import { listOkfFiles, nodeIdToPath, readOkfNode, writeOkfNode, normalizeConnection } from "./okf.js";
 import { scopeSql, scopeOf, type ScopeSpec } from "./scope.js";
+import { applyObservation } from "./observation.js";
 import { nodeExists, openDatabase, runTransaction, upsertNode, upsertProposal, type NexusDatabase } from "../storage/sqlite.js";
 import type { OkfConnection, OkfMetadata, Proposal } from "../types/schema.js";
 
@@ -586,6 +587,17 @@ export function decideProposal(id: string, action: string, db: NexusDatabase = o
       return markProposal(db, proposal, "rejected");
     }
     throw new Error(`conflict_review supports keep_contradiction, supersede, dismiss_conflict; got ${action}`);
+  }
+
+  if (proposal.type === "form_observation" || proposal.type === "refine_observation") {
+    if (action === "approve_observation") {
+      applyObservation(db, proposal.payload);
+      return markProposal(db, proposal, "applied");
+    }
+    if (action === "dismiss_observation") {
+      return markProposal(db, proposal, "rejected");
+    }
+    throw new Error(`observation proposals support approve_observation / dismiss_observation; got ${action}`);
   }
 
   if (action === "keep_independent") {

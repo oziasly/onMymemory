@@ -14,6 +14,7 @@ export const VALID_NODE_TYPES = new Set<OkfNodeType>([
   "hub",
   "file",
   "decision",
+  "observation",
   "asset/image"
 ]);
 
