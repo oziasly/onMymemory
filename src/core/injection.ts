@@ -146,6 +146,8 @@ export function buildMemoryBlock(
     for (const hit of searchNodes(db, trimmedQuery, maxNodes, options.scope)) {
       try {
         const node = readOkfNode(hit.id);
+        // 被否定的观察保留为历史，但不进提示词。
+        if (node.metadata.refuted_at) continue;
         const name = node.metadata.name;
         const summary = oneLine(node.content, name, itemChars);
         const confidence = node.metadata.confidence;

@@ -144,6 +144,8 @@ export function activateContext(
     if (!record) continue;
     try {
       const okf = readOkfNodeCached(id);
+      // 被否定的观察保留在库里作为历史，但不再进入上下文。
+      if (okf.metadata.refuted_at) continue;
       const rawSnippets = okf.metadata.raw_sources
         .map((source) => readRawSnippetCached(source.path, 1200))
         .filter(Boolean)
@@ -164,7 +166,8 @@ export function activateContext(
         verified_by: provenance.verified_by,
         verified_at: okf.metadata.verified_at,
         raw_source_count: provenance.raw_source_count,
-        evidence_count: provenance.evidence_count
+        evidence_count: provenance.evidence_count,
+        stale_since: okf.metadata.stale_since
       });
     } catch {
       // OKF can disappear between query and read; rebuild/validate will report it.
@@ -208,6 +211,14 @@ export function activateContext(
   // 第二趟：入选集合已确定，此时补关系行不会指向被剪掉的节点。
   for (const entry of picked) {
     if (entry.degraded) continue;
+    if (entry.node.stale_since) {
+      const staleLine = `⚠ Stale since ${entry.node.stale_since.slice(0, 10)} — 出现了尚未纳入的新证据，此信念待复核`;
+      const staleCost = estimateTokens(`${staleLine}\n`);
+      if (estimated + staleCost <= tokenBudget) {
+        entry.relations.push(staleLine);
+        estimated += staleCost;
+      }
+    }
     for (const line of relationLines(db, entry.node.id, selectedIds, subgraph.edges)) {
       const cost = estimateTokens(`${line}\n`);
       if (estimated + cost > tokenBudget) break;

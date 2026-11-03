@@ -75,6 +75,18 @@ export type OkfMetadata = {
   /** Who verified this memory: user | ai | none | ... */
   verified_by?: string;
   verified_at?: string;
+  /**
+   * 观察层（type=observation）专用：
+   * - `stale_since`：出现了尚未纳入的证据，信念需要复核；
+   * - `refuted_at`：人已判定这条信念不成立（证据全部保留，不删除）。
+   */
+  stale_since?: string;
+  refuted_at?: string;
+  /** 过程性记忆（type=procedure）专用。 */
+  steps?: string[];
+  preconditions?: string[];
+  success_count?: number;
+  failure_count?: number;
   created_at: string;
   updated_at: string;
 };
@@ -126,6 +138,8 @@ export type ContextNode = {
   verified_at?: string;
   raw_source_count?: number;
   evidence_count?: number;
+  /** 观察层：出现尚未纳入的证据，召回应提示复核。 */
+  stale_since?: string;
 };
 
 export type ActivationFeedbackResult = {

@@ -6,7 +6,7 @@
  */
 
 import { createProposal, listProposals } from "./proposals.js";
-import { findObservationCandidates, type ObservationCandidate } from "./observation.js";
+import { findObservationCandidates, markObservationStale, type ObservationCandidate } from "./observation.js";
 import type { NexusDatabase } from "../storage/sqlite.js";
 
 /** 为候选生成提议（幂等：同一主体已有 pending 提议则跳过）。 */
@@ -23,6 +23,10 @@ export function raiseObservationProposals(
   let raised = 0;
   for (const candidate of candidates) {
     if (pendingSubjects.has(candidate.subject)) continue;
+    // 已有观察被新证据追上：先打 stale 标记，再出 refine 提议。
+    if (candidate.existingObservationId) {
+      markObservationStale(db, candidate.existingObservationId, `new evidence for ${candidate.subject}`);
+    }
     createProposal(
       candidate.existingObservationId ? "refine_observation" : "form_observation",
       {

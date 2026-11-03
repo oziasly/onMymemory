@@ -69,6 +69,12 @@ export function normalizeMetadata(input: Partial<OkfMetadata> & Pick<OkfMetadata
     source_type: input.source_type,
     verified_by: input.verified_by,
     verified_at: input.verified_at,
+    stale_since: input.stale_since,
+    refuted_at: input.refuted_at,
+    steps: input.steps,
+    preconditions: input.preconditions,
+    success_count: input.success_count,
+    failure_count: input.failure_count,
     created_at: input.created_at ?? timestamp,
     updated_at: input.updated_at ?? timestamp
   };

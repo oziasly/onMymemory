@@ -5,7 +5,7 @@ import { commitIndexChange } from "./audit.js";
 import { normalizeText, nowIso, randomId } from "./ids.js";
 import { listOkfFiles, nodeIdToPath, readOkfNode, writeOkfNode, normalizeConnection } from "./okf.js";
 import { scopeSql, scopeOf, type ScopeSpec } from "./scope.js";
-import { applyObservation } from "./observation.js";
+import { applyObservation, refuteObservation } from "./observation.js";
 import { nodeExists, openDatabase, runTransaction, upsertNode, upsertProposal, type NexusDatabase } from "../storage/sqlite.js";
 import type { OkfConnection, OkfMetadata, Proposal } from "../types/schema.js";
 
@@ -597,7 +597,16 @@ export function decideProposal(id: string, action: string, db: NexusDatabase = o
     if (action === "dismiss_observation") {
       return markProposal(db, proposal, "rejected");
     }
-    throw new Error(`observation proposals support approve_observation / dismiss_observation; got ${action}`);
+    if (action === "refute_observation") {
+      // 否决的是"已存在的观察"，不是提议本身：观察保留为历史，打 refuted_at。
+      const observationId = String(proposal.payload.existing_observation_id ?? "");
+      if (!observationId) throw new Error("refute_observation requires an existing observation");
+      refuteObservation(db, observationId, `refuted via proposal ${proposal.id}`);
+      return markProposal(db, proposal, "rejected");
+    }
+    throw new Error(
+      `observation proposals support approve_observation / dismiss_observation / refute_observation; got ${action}`
+    );
   }
 
   if (action === "keep_independent") {

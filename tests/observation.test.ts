@@ -3,7 +3,8 @@ import { openDatabase, initDb } from "../src/storage/sqlite.js";
 import { remember } from "../src/core/evolution.js";
 import { listProposals, decideProposal } from "../src/core/proposals.js";
 import { raiseObservationProposals } from "../src/core/observation-lint.js";
-import { findObservationCandidates } from "../src/core/observation.js";
+import { findObservationCandidates, refuteObservation, markObservationStale } from "../src/core/observation.js";
+import { activateContext } from "../src/core/context-activation.js";
 import { readOkfNode } from "../src/core/okf.js";
 import "./test-utils.js";
 
@@ -14,11 +15,12 @@ function freshDb() {
 }
 
 /** 造一批同主体的记忆（含端口事实，保证 subject_key 一致）。 */
-function seedEvidence(db: ReturnType<typeof freshDb>, count = 3) {
+function seedEvidence(db: ReturnType<typeof freshDb>, count = 3, label = "观察") {
   const ids: string[] = [];
   for (let i = 0; i < count; i += 1) {
+    // 语句必须唯一：remember 对同一句话是幂等的（复用节点而不是新建）。
     const node = remember(
-      { statement: `DSH 网关端口 ${3080 + i} 的第 ${i} 次观察记录。`, type: "claim" },
+      { statement: `DSH 网关端口 ${3080 + i} 的第 ${i} 次${label}记录。`, type: "claim" },
       {},
       db
     );
@@ -133,6 +135,67 @@ describe("observation proposals", () => {
         (String(item.payload.source_id) === observation || String(item.payload.target_id) === observation)
     );
     expect(conflicts).toHaveLength(0);
+    db.close();
+  });
+});
+
+describe("observation lifecycle", () => {
+  function approved(db: ReturnType<typeof freshDb>): string {
+    seedEvidence(db, 3);
+    raiseObservationProposals(db, { minEvidence: 3 });
+    const [proposal] = listProposals("pending", db).filter((p) => p.type === "form_observation");
+    decideProposal(proposal!.id, "approve_observation", db);
+    return (db.prepare("SELECT id FROM nodes WHERE type = 'observation'").get() as { id: string }).id;
+  }
+
+  it("refute 保留证据与文本，只打 refuted_at 并降置信度", () => {
+    const db = freshDb();
+    const id = approved(db);
+    const before = readOkfNode(id);
+    const evidenceCount = before.metadata.connections.filter((c) => c.relation === "supports").length;
+
+    const result = refuteObservation(db, id, "user says no");
+    const after = readOkfNode(id);
+    expect(result.refuted_at).toBeTruthy();
+    expect(after.metadata.refuted_at).toBe(result.refuted_at);
+    expect(after.metadata.confidence).toBe(0);
+    // 证据链一条都没少
+    expect(after.metadata.connections.filter((c) => c.relation === "supports")).toHaveLength(evidenceCount);
+    expect(after.content).toContain("已否定");
+    db.close();
+  });
+
+  it("被否定的观察不再进入上下文", () => {
+    const db = freshDb();
+    const id = approved(db);
+    const before = activateContext(db, "DSH 网关端口", 4000);
+    expect(before.nodes.map((node) => node.id)).toContain(id);
+
+    refuteObservation(db, id, "user says no");
+    const after = activateContext(db, "DSH 网关端口", 4000);
+    expect(after.nodes.map((node) => node.id)).not.toContain(id);
+    db.close();
+  });
+
+  it("新证据到达时标记 stale，refine 之后清除", () => {
+    const db = freshDb();
+    const id = approved(db);
+
+    // 再来一批同主体、但语句不同的证据：lint 应把观察标成 stale 并出 refine 提议
+    seedEvidence(db, 3, "复核");
+    const { raised } = raiseObservationProposals(db, { minEvidence: 3 });
+    expect(raised).toBeGreaterThan(0);
+    const stale = readOkfNode(id).metadata.stale_since;
+    expect(stale).toBeTruthy();
+
+    // 召回里应出现 stale 提示
+    const activated = activateContext(db, "DSH 网关端口", 4000);
+    expect(activated.context).toContain("Stale since");
+
+    const [refine] = listProposals("pending", db).filter((p) => p.type === "refine_observation");
+    expect(refine).toBeDefined();
+    decideProposal(refine!.id, "approve_observation", db);
+    expect(readOkfNode(id).metadata.stale_since).toBeUndefined();
     db.close();
   });
 });

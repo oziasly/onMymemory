@@ -24,6 +24,8 @@ export type ObservationCandidate = {
   proofCount: number;
   /** 已存在的观察节点 id（有值表示这是一次 refine，而不是首次 form）。 */
   existingObservationId?: string;
+  /** 已有观察是否已被新证据追上（需要 refine）。 */
+  existingStale?: boolean;
 };
 
 type EvidenceRow = {
@@ -34,9 +36,21 @@ type EvidenceRow = {
   updated_at: string | null;
 };
 
-function parseYaml(json: string): { confidence?: number; source_type?: string; parent_hubs?: string[] } {
+function parseYaml(json: string): {
+  confidence?: number;
+  source_type?: string;
+  parent_hubs?: string[];
+  stale_since?: string;
+  refuted_at?: string;
+} {
   try {
-    return JSON.parse(json) as { confidence?: number; source_type?: string; parent_hubs?: string[] };
+    return JSON.parse(json) as {
+      confidence?: number;
+      source_type?: string;
+      parent_hubs?: string[];
+      stale_since?: string;
+      refuted_at?: string;
+    };
   } catch {
     return {};
   }
@@ -114,10 +128,11 @@ export function findObservationCandidates(
     const chosen = ranked[0]!;
 
     const existing = db
-      .prepare(`SELECT id FROM nodes WHERE type = 'observation' AND id LIKE ? LIMIT 1`)
+      .prepare(`SELECT id, yaml_metadata AS yaml FROM nodes WHERE type = 'observation' AND id LIKE ? LIMIT 1`)
       .get(`observations/${group.subject.replace(/[^a-z0-9._-]+/gi, "-").toLowerCase().slice(0, 40)}%`) as
-      | { id: string }
+      | { id: string; yaml: string }
       | undefined;
+    const existingMeta = existing ? parseYaml(existing.yaml) : {};
 
     candidates.push({
       subject: group.subject,
@@ -125,7 +140,8 @@ export function findObservationCandidates(
       statement: chosen.name,
       evidenceIds: fresh.map((row) => row.node_id),
       proofCount: fresh.length,
-      existingObservationId: existing?.id
+      existingObservationId: existing?.id,
+      existingStale: Boolean(existingMeta.stale_since)
     });
   }
   return candidates;
@@ -159,6 +175,8 @@ export function applyObservation(
       node.metadata.connections.push(normalizeConnection({ target: connection.target, relation: "supports" }));
     }
     node.metadata.updated_at = nowIso();
+    // refine 之后这条信念重新"新鲜"；refuted 状态不因 refine 自动恢复。
+    delete node.metadata.stale_since;
     node.content = `\n# ${statement}\n\n${statement}（基于 ${evidenceIds.length} 条记忆）\n`;
     writeOkfNode(node);
     runTransaction(db, () => upsertNode(db, node));
@@ -191,4 +209,47 @@ export function applyObservation(
   commitIndexChange(`feat(index): form observation ${id} (${evidenceIds.length} evidence)`);
   return { id, created: true, proof_count: evidenceIds.length };
 
+}
+
+/**
+ * 标记一条观察已被新证据追上（stale）。
+ *
+ * 不清空文本、不删证据：stale 只是"该复核了"的信号，召回时会提示。
+ */
+export function markObservationStale(
+  db: NexusDatabase,
+  observationId: string,
+  reason = "new evidence arrived"
+): { id: string; changed: boolean } {
+  const node = readOkfNode(observationId);
+  if (node.metadata.stale_since) return { id: observationId, changed: false };
+  node.metadata.stale_since = nowIso();
+  node.metadata.updated_at = nowIso();
+  writeOkfNode(node);
+  runTransaction(db, () => upsertNode(db, node));
+  commitIndexChange(`feat(index): stale observation ${observationId} (${reason})`);
+  return { id: observationId, changed: true };
+}
+
+/**
+ * 否定一条观察（refute）：人判定这条信念不成立。
+ *
+ * 证据链与文本全部保留，只打 `refuted_at`——这是"曾经相信过什么"的证据，
+ * 删掉才是丢知识。召回时 refuted 的观察不再参与渲染。
+ */
+export function refuteObservation(
+  db: NexusDatabase,
+  observationId: string,
+  reason = "refuted by human"
+): { id: string; refuted_at: string } {
+  const node = readOkfNode(observationId);
+  const stamp = nowIso();
+  node.metadata.refuted_at = stamp;
+  node.metadata.updated_at = stamp;
+  node.metadata.confidence = 0;
+  node.content = `${node.content.trimEnd()}\n\n> 已否定（${reason}，${stamp}）：证据保留，仅作为历史。\n`;
+  writeOkfNode(node);
+  runTransaction(db, () => upsertNode(db, node));
+  commitIndexChange(`feat(index): refute observation ${observationId}`);
+  return { id: observationId, refuted_at: stamp };
 }
