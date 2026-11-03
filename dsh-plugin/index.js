@@ -429,8 +429,8 @@ async function applyPlugin(ctx, rawConfig) {
      * （手机 / 隧道），根本打不开。这里挂到宿主自己的 web 服务器上，同源访问。
      * 内存里缓存 5 秒，避免连点刷新时反复扫库与跑 git log。
      */
-    const webServer = optionalService(ctx, "webServer");
-    if (config.report && webServer?.register) {
+    const registerReportRoutes = (webServer) => {
+      if (!config.report || !webServer || typeof webServer.register !== "function") return;
       try {
       let cached = { at: 0, html: "" };
       let reportModule = null;
@@ -529,8 +529,22 @@ async function applyPlugin(ctx, rawConfig) {
         diag(`report route registration failed: ${String(error?.message ?? error)}`);
       }
       diag(`report route registered: ${config.reportPath} (token=${Boolean(config.reportToken)})`);
-    } else if (config.report) {
-      diag("report route NOT registered: webServer service not reachable via ctx.get/reflect/direct");
+    };
+
+    // webServer 可能比我们晚就绪：`ctx.get` 当场读不到，用 inject 等它。
+    // 没有 web 服务器的部署（CLI/桌面）里回调不会运行，也不会报错。
+    if (config.report) {
+      try {
+        if (typeof ctx.inject === "function") {
+          ctx.inject(["webServer"], (webCtx) => {
+            registerReportRoutes(webCtx.webServer);
+          });
+        } else {
+          registerReportRoutes(optionalService(ctx, "webServer"));
+        }
+      } catch (error) {
+        diag(`report route wiring failed: ${String(error?.message ?? error)}`);
+      }
     }
 
     // 采集层 + 刷新触发：user/message 既是最新的检索 query，也是候选事实来源。
