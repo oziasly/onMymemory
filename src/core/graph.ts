@@ -163,6 +163,18 @@ LIMIT ?
   ).slice(0, limit);
 }
 
+/** 批量取节点记录（一次 IN 查询），供召回渲染使用。 */
+export function getNodeRecords(db: NexusDatabase, ids: string[]): Map<string, NodeRow> {
+  const result = new Map<string, NodeRow>();
+  if (ids.length === 0) return result;
+  const placeholders = ids.map(() => "?").join(",");
+  const rows = db
+    .prepare(`SELECT id, name, type FROM nodes WHERE id IN (${placeholders})`)
+    .all(...ids) as NodeRow[];
+  for (const row of rows) result.set(row.id, row);
+  return result;
+}
+
 export function getNodeRecord(db: NexusDatabase, id: string): NodeRow | undefined {
   return db.prepare("SELECT id, name, type FROM nodes WHERE id = ?").get(id) as NodeRow | undefined;
 }
@@ -177,6 +189,35 @@ WHERE source IN (${placeholders}) OR target IN (${placeholders})
 `).all(...ids, ...ids) as GraphEdge[];
 }
 
+/** 关系类型的扩展优先级：结构边优先，冲突次之，其它最后。 */
+const RELATION_PRIORITY = `CASE relation_type
+    WHEN 'part_of' THEN 0
+    WHEN 'contradict' THEN 1
+    WHEN 'supersedes' THEN 2
+    WHEN 'supports' THEN 3
+    ELSE 4
+  END`;
+
+/** 一次取回一批节点的所有关联边，按优先级/权重排好。 */
+function edgesForFrontier(db: NexusDatabase, ids: string[]): EdgeRow[] {
+  if (ids.length === 0) return [];
+  const placeholders = ids.map(() => "?").join(",");
+  return db
+    .prepare(`
+SELECT source, target, relation_type, confidence, weight
+FROM edges
+WHERE source IN (${placeholders}) OR target IN (${placeholders})
+ORDER BY ${RELATION_PRIORITY}, weight DESC, confidence DESC
+`)
+    .all(...ids, ...ids) as EdgeRow[];
+}
+
+/**
+ * 从种子节点做有界 BFS 扩展。
+ *
+ * 旧实现每出队一个节点就查一次边表（N+1，最多 24 次 SQL）。这里改成**按层批量**：
+ * 每一层只发一条 `IN (…)` 查询，深度 2 时 SQL 次数从 ≤24 降到 ≤2。
+ */
 export function expandSubgraph(
   db: NexusDatabase,
   seedIds: string[],
@@ -184,48 +225,44 @@ export function expandSubgraph(
 ): { nodeIds: string[]; edges: GraphEdge[] } {
   const maxNodes = options.maxNodes ?? 20;
   const depth = options.depth ?? 2;
+
   const seen = new Set<string>();
-  const queue: Array<{ id: string; depth: number }> = seedIds.map((id) => ({ id, depth: 0 }));
   const edges: GraphEdge[] = [];
   const edgeKeys = new Set<string>();
 
-  while (queue.length > 0 && seen.size < maxNodes) {
-    const current = queue.shift();
-    if (!current || seen.has(current.id)) continue;
-    seen.add(current.id);
-    if (current.depth >= depth) continue;
+  // 种子去重并截断（保持调用方给的顺序）
+  let frontier: string[] = [];
+  for (const id of seedIds) {
+    if (seen.has(id) || frontier.length >= maxNodes) continue;
+    seen.add(id);
+    frontier.push(id);
+  }
 
-    const rows = db.prepare(`
-SELECT source, target, relation_type, confidence, weight
-FROM edges
-WHERE source = ? OR target = ?
-ORDER BY
-  CASE relation_type
-    WHEN 'part_of' THEN 0
-    WHEN 'contradict' THEN 1
-    WHEN 'supersedes' THEN 2
-    WHEN 'supports' THEN 3
-    ELSE 4
-  END,
-  weight DESC,
-  confidence DESC
-LIMIT 20
-`).all(current.id, current.id) as EdgeRow[];
-
+  for (let level = 0; level < depth && frontier.length > 0; level += 1) {
+    const rows = edgesForFrontier(db, frontier);
+    const nextFrontier: string[] = [];
     for (const row of rows) {
       const edgeKey = `${row.source}\u0000${row.target}\u0000${row.relation_type}`;
       if (edgeKeys.has(edgeKey)) continue;
       edgeKeys.add(edgeKey);
       edges.push(row);
-      const next = row.source === current.id ? row.target : row.source;
-      if (!seen.has(next) && seen.size + queue.length < maxNodes) {
-        queue.push({ id: next, depth: current.depth + 1 });
+      if (seen.size >= maxNodes) continue;
+      for (const candidate of [row.target, row.source]) {
+        if (seen.has(candidate)) continue;
+        seen.add(candidate);
+        nextFrontier.push(candidate);
+        break;
       }
     }
+    frontier = nextFrontier;
   }
+
+  // 只保留两端都在入选集合里的边：批量查询会把"frontier 邻居"的边一起带回来，
+  // 若不过滤，激活反馈会去更新一堆没进上下文的边。
+  const kept = edges.filter((edge) => seen.has(edge.source) && seen.has(edge.target));
 
   return {
     nodeIds: [...seen],
-    edges
+    edges: kept
   };
 }
