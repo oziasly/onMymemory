@@ -288,8 +288,17 @@ async function applyPlugin(ctx, rawConfig) {
       ? null
       : await import("../dist/src/core/capture.js");
 
+    let warnedNoProject = false;
     const capture = (text, sessionId) => {
       if (!captureModule) return;
+      // 没声明 project 时，捕获默认落到用户平面（跨项目偏好/约定），
+      // 否则 remember 会退回 legacy 全局前缀（claim/、decision/），更难回收。
+      if (!config.project && !warnedNoProject) {
+        warnedNoProject = true;
+        ctx.logger?.info?.(
+          "[nexusmemory] 未声明 project：自动捕获写入 user/ 平面；想让项目知识落到 projects/<pid>/，请在插件配置里设置 project"
+        );
+      }
       const key = createHash("sha1").update(`${sessionId}\u0000${text}`).digest("hex").slice(0, 16);
       // 事件可能被重放（重启/续跑），同一段文本只处理一次。
       if (seenCapture.has(key)) return;
@@ -298,7 +307,7 @@ async function applyPlugin(ctx, rawConfig) {
         const result = captureModule.captureText(openDatabase(), text, {
           mode: config.capture,
           session: sessionId,
-          parentHubs: config.project ? [`projects/${config.project}`] : undefined
+          scope: config.project ? `project:${config.project}` : "user"
         });
         if (result.outcomes.length > 0 && config.log) {
           ctx.logger?.info?.(`[nexusmemory] capture: ${captureModule.formatCaptureReceipt(result)}`);
