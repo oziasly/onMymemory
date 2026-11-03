@@ -84,12 +84,21 @@ export type OkfNode = {
   filePath?: string;
 };
 
+/** 单条检索召回的"证据"：哪一路、第几名、贡献多少分（可审计）。 */
+export type SearchPath = {
+  arm: "exact" | "alias" | "like" | "fts";
+  rank: number;
+  score: number;
+};
+
 export type SearchCandidate = {
   id: string;
   name: string;
   type: OkfNodeType;
   score: number;
   reason: string;
+  /** 命中明细；旧库/旧代码路径可能没有。 */
+  per_path?: SearchPath[];
   confidence?: number;
   source_type?: string;
   raw_source_count?: number;
@@ -135,7 +144,10 @@ export type ActivatedContext = {
   nodes: ContextNode[];
   edges: GraphEdge[];
   context: string;
+  /** 因预算被完全丢弃的节点数。 */
   pruned_nodes: number;
+  /** 降级成"索引行"塞进上下文的节点数（正文没进、id 可查）。 */
+  degraded_nodes?: number;
   feedback?: ActivationFeedbackResult;
 };
 

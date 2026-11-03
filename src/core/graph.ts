@@ -1,6 +1,6 @@
 import { cjkBigrams, normalizeText } from "./ids.js";
 import { scopeSql, type ScopeSpec } from "./scope.js";
-import type { GraphEdge, OkfNodeType, SearchCandidate } from "../types/schema.js";
+import type { GraphEdge, OkfNodeType, SearchCandidate, SearchPath } from "../types/schema.js";
 import type { NexusDatabase } from "../storage/sqlite.js";
 
 type NodeRow = {
@@ -20,29 +20,11 @@ type EdgeRow = {
   weight: number;
 };
 
-function toCandidate(row: NodeRow, score: number, reason: string): SearchCandidate {
-  return {
-    id: row.id,
-    name: row.name,
-    type: row.type,
-    score,
-    reason,
-    confidence: row.confidence ?? undefined,
-    source_type: row.source_type ?? undefined,
-    raw_source_count: row.raw_source_count ?? undefined
-  };
-}
-
-function uniqueCandidates(candidates: SearchCandidate[], limit: number): SearchCandidate[] {
-  const byId = new Map<string, SearchCandidate>();
-  for (const candidate of candidates) {
-    const existing = byId.get(candidate.id);
-    if (!existing || candidate.score > existing.score) {
-      byId.set(candidate.id, candidate);
-    }
-  }
-  return [...byId.values()].sort((a, b) => b.score - a.score).slice(0, limit);
-}
+const NODE_QUALITY_COLUMNS = `
+  , COALESCE(json_extract(n.yaml_metadata, '$.confidence'), 0.5) AS confidence
+  , json_extract(n.yaml_metadata, '$.source_type') AS source_type
+  , json_array_length(json_extract(n.yaml_metadata, '$.raw_sources')) AS raw_source_count
+`;
 
 function ftsQuery(query: string): string {
   return normalizeText(query)
@@ -57,16 +39,11 @@ function ftsQuery(query: string): string {
     .join(" OR ");
 }
 
-const NODE_QUALITY_COLUMNS = `
-  , COALESCE(json_extract(n.yaml_metadata, '$.confidence'), 0.5) AS confidence
-  , json_extract(n.yaml_metadata, '$.source_type') AS source_type
-  , json_array_length(json_extract(n.yaml_metadata, '$.raw_sources')) AS raw_source_count
-`;
-
 /**
  * Lower retrieval scores for low-confidence, source-less memory.
- * A high-confidence, raw-backed node is not boosted beyond its base score;
- * this only prevents weak memories from crowding out stronger evidence.
+ *
+ * Applied **after** fusion (and only once), so it cannot distort a single arm's
+ * rank or double-penalise a node that several arms found.
  */
 function applyQualityPenalty(candidate: SearchCandidate): SearchCandidate {
   const confidence = candidate.confidence ?? 0.5;
@@ -84,10 +61,61 @@ function applyQualityPenalty(candidate: SearchCandidate): SearchCandidate {
   return { ...candidate, score };
 }
 
+/** RRF 常数：score = Σ 1 / (K + rank)。与竞品同口径，便于横向比较。 */
+const RRF_K = 60;
+
+/** 单路结果在被融合前的截断上限：防止某一路独占候选池。 */
+export function perSourceCap(limit: number): number {
+  return Math.max(limit * 2, 20);
+}
+
+type ArmHit = { id: string; name: string; type: OkfNodeType; row: NodeRow; rank: number; arm: SearchPath["arm"] };
+
+/**
+ * 用 RRF 融合多路结果。
+ *
+ * 旧实现给每一路硬编码一个常数分（exact 1.0 / alias 0.96 / like 0.78 / fts 0.7），
+ * 问题有三个：分数是拍的、多路命中不会互相加强、加第 5 路必须改打分表。
+ * RRF 只依赖名次，天然支持任意路数，并把"被多路同时命中"表达成分数更高。
+ */
+function fuseByRrf(arms: ArmHit[][], cap: number): SearchCandidate[] {
+  const byId = new Map<string, { row: NodeRow; score: number; perPath: SearchPath[] }>();
+
+  for (const arm of arms) {
+    for (const hit of arm.slice(0, cap)) {
+      const entry = byId.get(hit.id) ?? { row: hit.row, score: 0, perPath: [] };
+      // rank 从 1 开始，与 RRF 论文/竞品实现一致。
+      const contribution = 1 / (RRF_K + hit.rank + 1);
+      entry.score += contribution;
+      entry.perPath.push({ arm: hit.arm, rank: hit.rank, score: Number(contribution.toFixed(6)) });
+      byId.set(hit.id, entry);
+    }
+  }
+
+  return [...byId.entries()]
+    .map(([id, entry]) => {
+      const perPath = entry.perPath.sort((a, b) => a.rank - b.rank);
+      const candidate: SearchCandidate = {
+        id,
+        name: entry.row.name,
+        type: entry.row.type,
+        score: entry.score,
+        // reason 保留"最强证据"的可读标签：名次最靠前的那一路。
+        reason: perPath[0]?.arm ?? "fts",
+        per_path: perPath,
+        confidence: entry.row.confidence ?? undefined,
+        source_type: entry.row.source_type ?? undefined,
+        raw_source_count: entry.row.raw_source_count ?? undefined
+      };
+      return applyQualityPenalty(candidate);
+    })
+    .sort((a, b) => b.score - a.score);
+}
+
 export function searchNodes(db: NexusDatabase, query: string, limit = 10, scope?: ScopeSpec): SearchCandidate[] {
   const normalized = normalizeText(query);
   if (!normalized) return [];
-  const candidates: SearchCandidate[] = [];
+  const cap = perSourceCap(limit);
   // Qualify the filter column: the FTS query joins node_fts (which also has an
   // `id` column) with nodes, so a bare `id` in the scope clause is ambiguous
   // and SQLite throws "ambiguous column name: id" — silently killing scoped
@@ -96,9 +124,6 @@ export function searchNodes(db: NexusDatabase, query: string, limit = 10, scope?
 
   const exact = db.prepare(`SELECT n.id, n.name, n.type${NODE_QUALITY_COLUMNS} FROM nodes n WHERE (n.id = ? OR lower(n.name) = lower(?)) AND ${scopeFilter.clause}`)
     .all(query, query, ...scopeFilter.params) as NodeRow[];
-  for (const row of exact) {
-    candidates.push(toCandidate(row, 1, "exact"));
-  }
 
   const aliasRows = db.prepare(`
 SELECT n.id, n.name, n.type${NODE_QUALITY_COLUMNS}
@@ -106,37 +131,36 @@ FROM aliases a
 JOIN nodes n ON n.id = a.node_id
 WHERE a.normalized_alias = ? AND ${scopeFilter.clause}
 `).all(normalized, ...scopeFilter.params) as NodeRow[];
-  for (const row of aliasRows) {
-    candidates.push(toCandidate(row, 0.96, "alias"));
-  }
 
   const like = `%${query}%`;
   const likeRows = db.prepare(`SELECT n.id, n.name, n.type${NODE_QUALITY_COLUMNS} FROM nodes n WHERE (n.id LIKE ? OR n.name LIKE ?) AND ${scopeFilter.clause} LIMIT ?`)
-    .all(like, like, ...scopeFilter.params, limit) as NodeRow[];
-  for (const row of likeRows) {
-    candidates.push(toCandidate(row, 0.78, "like"));
-  }
+    .all(like, like, ...scopeFilter.params, cap) as NodeRow[];
 
+  const ftsRows: Array<NodeRow & { rank: number }> = [];
   const matchQuery = ftsQuery(query);
   if (matchQuery) {
     try {
-      const ftsRows = db.prepare(`
+      const rows = db.prepare(`
 SELECT n.id, n.name, n.type${NODE_QUALITY_COLUMNS}, bm25(node_fts) AS rank
 FROM node_fts
 JOIN nodes n ON n.id = node_fts.id
 WHERE node_fts MATCH ? AND ${scopeFilter.clause}
 ORDER BY rank
 LIMIT ?
-`).all(matchQuery, ...scopeFilter.params, limit) as Array<NodeRow & { rank: number }>;
-      for (const row of ftsRows) {
-        candidates.push(toCandidate(row, 0.7, "fts"));
-      }
+`).all(matchQuery, ...scopeFilter.params, cap) as Array<NodeRow & { rank: number }>;
+      ftsRows.push(...rows);
     } catch {
       // FTS syntax can reject punctuation-heavy queries. LIKE/exact candidates still apply.
     }
   }
 
-  return uniqueCandidates(candidates.map(applyQualityPenalty), limit);
+  const toHits = (rows: NodeRow[], arm: SearchPath["arm"]): ArmHit[] =>
+    rows.map((row, index) => ({ id: row.id, name: row.name, type: row.type, row, rank: index, arm }));
+
+  return fuseByRrf(
+    [toHits(exact, "exact"), toHits(aliasRows, "alias"), toHits(likeRows, "like"), toHits(ftsRows, "fts")],
+    cap
+  ).slice(0, limit);
 }
 
 export function getNodeRecord(db: NexusDatabase, id: string): NodeRow | undefined {

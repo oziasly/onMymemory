@@ -44,12 +44,18 @@ function hasConflictEdge(db: NexusDatabase, nodeId: string): boolean {
   }
 }
 
-function nodeScore(db: NexusDatabase, seedIds: Set<string>, nodeId: string): number {
-  let score = seedIds.has(nodeId) ? 1 : 0.5;
-  // 只有"确实通过 contradict / supersedes 边相连"的图扩展节点才加一点权重，
+/**
+ * 图扩展节点的分数：按"种子的最高分"等比缩放。
+ *
+ * RRF 融合后的分数是 ~1/61 这个量级，而旧实现给扩展节点写死 1 / 0.5——两者混在
+ * 一起排序时，扩展节点会无条件盖过所有检索命中。这里改成 `seedMax * 0.5`，
+ * 保证语义仍是"命中优先、扩展其次"，且与打分口径无关。
+ */
+function nodeScore(db: NexusDatabase, seedIds: Set<string>, nodeId: string, seedMax: number): number {
+  const base = seedMax * (seedIds.has(nodeId) ? 1 : 0.5);
+  // 只有确实通过 contradict / supersedes 边相连的节点才加一点权重，
   // 不再看正文里有没有出现 "contradict" 这个词。
-  if (hasConflictEdge(db, nodeId)) score += 0.1;
-  return score;
+  return hasConflictEdge(db, nodeId) ? base * 1.15 : base;
 }
 
 /**
@@ -126,6 +132,7 @@ export function activateContext(
   const seedSet = new Set(seedIds);
   const subgraph = expandSubgraph(db, seedIds, { maxNodes: 24, depth: 2 });
   const nodes: ContextNode[] = [];
+  const seedMax = candidates.reduce((max, candidate) => Math.max(max, candidate.score), 0);
 
   for (const id of subgraph.nodeIds) {
     // Expansion may cross planes through edges (a project node connecting to a
@@ -147,7 +154,7 @@ export function activateContext(
         name: record.name,
         type: record.type,
         content,
-        score: candidate?.score ?? nodeScore(db, seedSet, id),
+        score: candidate?.score ?? nodeScore(db, seedSet, id, seedMax),
         reason: candidate?.reason ?? "graph",
         confidence: provenance.confidence,
         source_type: provenance.source_type,
@@ -163,23 +170,66 @@ export function activateContext(
 
   const ranked = nodes.sort((a, b) => b.score - a.score);
   const selected: ContextNode[] = [];
-  // 关系行只指向"最终真的进了上下文"的节点，避免指向被预算剪掉的条目。
   const selectedIds = new Set<string>();
-  let context = `# NexusMemory Activated Context\n\nQuery: ${query}\n`;
-  let estimated = estimateTokens(context);
+  const header = `# NexusMemory Activated Context\n\nQuery: ${query}\n`;
+  let estimated = estimateTokens(header);
 
+  type Picked = { node: ContextNode; body: string; degraded: boolean; relations: string[] };
+  const picked: Picked[] = [];
+  let pruned = 0;
+
+  const provenanceOf = (node: ContextNode): string =>
+    `Source type: ${node.source_type ?? "unknown"}\nConfidence: ${node.confidence?.toFixed(2) ?? "unknown"}\nVerified by: ${node.verified_by ?? "none"}\nRaw sources: ${node.raw_source_count ?? 0}\nEvidence edges: ${node.evidence_count ?? 0}`;
+
+  // 第一趟：决定谁能进预算。装不下正文的降级成索引行；索引行也装不下才算剪掉。
   for (const node of ranked) {
-    const provenanceLine = `Source type: ${node.source_type ?? "unknown"}\nConfidence: ${node.confidence?.toFixed(2) ?? "unknown"}\nVerified by: ${node.verified_by ?? "none"}\nRaw sources: ${node.raw_source_count ?? 0}\nEvidence edges: ${node.evidence_count ?? 0}`;
-    const relations = relationLines(db, node.id, selectedIds, subgraph.edges);
-    const relationBlock = relations.length > 0 ? `${relations.join("\n")}\n` : "";
-    const section = `\n\n## ${node.name} (${node.id})\nType: ${node.type}\nReason: ${node.reason}\n${provenanceLine}\n${relationBlock}\n${node.content}\n`;
-    const sectionTokens = estimateTokens(section);
-    if (estimated + sectionTokens > tokenBudget && selected.length > 0) continue;
-    selected.push(node);
-    selectedIds.add(node.id);
-    context += section;
-    estimated += sectionTokens;
-    if (estimated >= tokenBudget) break;
+    const body = `\n\n## ${node.name} (${node.id})\nType: ${node.type}\nReason: ${node.reason}\n${provenanceOf(node)}\n\n${node.content}\n`;
+    const bodyTokens = estimateTokens(body);
+    if (estimated + bodyTokens <= tokenBudget) {
+      picked.push({ node, body, degraded: false, relations: [] });
+      selected.push(node);
+      selectedIds.add(node.id);
+      estimated += bodyTokens;
+      continue;
+    }
+    const indexLine = `- [${node.type}] ${node.name} (${node.id})${node.confidence === undefined ? "" : ` · conf ${node.confidence.toFixed(2)}`}\n`;
+    const indexTokens = estimateTokens(indexLine);
+    if (estimated + indexTokens <= tokenBudget) {
+      picked.push({ node, body: indexLine, degraded: true, relations: [] });
+      estimated += indexTokens;
+      continue;
+    }
+    pruned += 1;
+  }
+
+  // 第二趟：入选集合已确定，此时补关系行不会指向被剪掉的节点。
+  for (const entry of picked) {
+    if (entry.degraded) continue;
+    for (const line of relationLines(db, entry.node.id, selectedIds, subgraph.edges)) {
+      const cost = estimateTokens(`${line}\n`);
+      if (estimated + cost > tokenBudget) break;
+      entry.relations.push(line);
+      estimated += cost;
+    }
+  }
+
+  let context = header;
+  for (const entry of picked) {
+    const relationBlock = entry.relations.length > 0 ? `${entry.relations.join("\n")}\n` : "";
+    if (entry.degraded) {
+      context += entry.body;
+      continue;
+    }
+    // 关系行插在正文之前，与"元信息 → 关系 → 正文"的阅读顺序一致。
+    context += entry.body.replace("\n\n", `\n${relationBlock}\n`);
+  }
+  const degradedCount = picked.filter((entry) => entry.degraded).length;
+  if (pruned > 0) {
+    const tail = `\n（另有 ${pruned} 条因预算未展开，可用 nexus_query get <id> 取全文）\n`;
+    if (estimated + estimateTokens(tail) <= tokenBudget) {
+      context += tail;
+      estimated += estimateTokens(tail);
+    }
   }
 
   const feedback = applyActivationFeedback(
@@ -201,7 +251,8 @@ export function activateContext(
     nodes: selected,
     edges: subgraph.edges,
     context,
-    pruned_nodes: Math.max(0, ranked.length - selected.length),
+    pruned_nodes: Math.max(0, ranked.length - selected.length - degradedCount),
+    degraded_nodes: degradedCount,
     feedback
   };
 }
