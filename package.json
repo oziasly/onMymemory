@@ -26,7 +26,8 @@
     "report": "node --import tsx src/cli/report.ts",
     "procedure": "node --import tsx src/cli/procedure.ts",
     "bench": "node bench/run.mjs",
-    "bench:quick": "node bench/run.mjs --quick"
+    "bench:quick": "node bench/run.mjs --quick",
+    "backfill-history": "node --import tsx src/cli/backfill.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.13.0",

@@ -110,8 +110,24 @@ function matchTrigger(sentence: string): string | null {
   return null;
 }
 
+/**
+ * Markdown 结构行不是"用户说的话"：标题、表格、引用、列表项、分隔线。
+ * 回填历史会话时这类行占比很高（一份规范文档会被拆成几十行），
+ * 光靠触发词会把 `| 约定 | 内容 |` 这种表格头也记下来。
+ */
+function isStructural(line: string): boolean {
+  const trimmed = line.trim();
+  if (/^#{1,6}\s/.test(trimmed)) return true;          // 标题
+  if (/^>/.test(trimmed)) return true;                  // 引用
+  if (/^\|/.test(trimmed) || (trimmed.match(/\|/g) ?? []).length >= 2) return true; // 表格
+  if (/^([-*+]|\d+[.)])\s+/.test(trimmed)) return true; // 列表项
+  if (/^[-=_]{3,}$/.test(trimmed)) return true;          // 分隔线
+  return false;
+}
+
 function isNoise(sentence: string): string | null {
   if (sentence.length < MIN_STATEMENT) return "too short";
+  if (isStructural(sentence)) return "markdown structure, not prose";
   if (QUESTION_MARKERS.test(sentence)) return "question, not a statement";
   if (ECHO_MARKERS.test(sentence)) return "echo of a memory tool";
   if (CODE_MARKERS.test(sentence)) return "code or command";
@@ -119,6 +135,8 @@ function isNoise(sentence: string): string | null {
   // "记住：约定一。" 这类中文短句会被冒号切断，连续判定会误伤。
   const readable = (sentence.match(/[\p{Script=Han}A-Za-z0-9]/gu) ?? []).length;
   if (readable < 4) return "no readable content";
+  // 符号/空白占一半以上的行基本是排版残留，不是陈述句。
+  if (readable / sentence.length < 0.5) return "mostly punctuation";
   return null;
 }
 
