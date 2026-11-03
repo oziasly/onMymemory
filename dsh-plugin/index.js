@@ -6,7 +6,7 @@
  *    前缀），复用编译产物 dist/src/server/tools.js，无子进程、无 MCP 协议层，
  *    与 MCP 模式共享同一份 storage/。
  * 2. 静态层：向 system prompt 注入"记忆使用规范"（稳定前缀，利于 KV cache）。
- * 3. 动态层：把当轮相关记忆渲染成记忆块，经 `systemPrompt.context` 注入——
+ * 3. 动态层：把当轮相关记忆渲染成记忆块，经 `systemPrompt.section`（provider 求值）注入——
  *    该 provider 每次组装都会被求值，因此不需要往会话消息里插东西，也就不会
  *    被会话压缩吃掉（对比 engram 的 agent/pre-step + user message 方案）。
  * 4. 采集层：订阅 `session/event` 的 `user/message`——同一段文本既是当轮检索
@@ -121,8 +121,15 @@ function logApplyFailure(error) {
 }
 
 /** 从 UserMessage（string | 分段数组）里取纯文本。 */
+/**
+ * 从 `user/message` 事件里取纯文本。
+ *
+ * 宿主持久化的形状是 `{type, seq, data:{content:[...]}}`，而类型签名写的是
+ * `{message:{content}}`。两者都要兼容——之前只认后者，导致本轮文本恒为空，
+ * 处理器直接 return，注入块从未被刷新（实测 block=0chars）。
+ */
 function userMessageText(event) {
-  const message = event?.message ?? event;
+  const message = event?.message ?? event?.data?.message ?? event?.data ?? event;
   const content = message?.content ?? message?.text;
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
@@ -320,6 +327,10 @@ async function applyPlugin(ctx, rawConfig) {
         }
         if (block.hash === memory.hash) return;
         memory = block;
+        if (diagRefreshCount < 3) {
+          diagRefreshCount += 1;
+          diag(`refresh#${diagRefreshCount}: query=${query.slice(0, 24)} → ${block.text.length}chars, ${block.nodeIds.length} nodes`);
+        }
         if (config.log) {
           ctx.logger?.info?.(
             `[nexusmemory] memory block refreshed (${block.tokens} tok, ${block.nodeIds.length} nodes, ${block.omitted} omitted)`
@@ -351,20 +362,29 @@ async function applyPlugin(ctx, rawConfig) {
     };
 
     let assemblyCalls = 0;
-    if (ctx.systemPrompt?.context) {
-      const disposeContext = ctx.systemPrompt.context({
+    /**
+     * 注入通道：用 `section` 而不是 `context`。
+     *
+     * `context`（runtime context）在这个宿主上 provider 会被调用，但内容没有进入
+     * 最终提示词（实测 assemble 拿到 0 字符，且请求里查不到块）。`section` 是
+     * 已经被证实的通道——静态使用规范就是通过它进到提示词的。
+     * 两者都支持"每次组装求值"的 provider，所以能力上没有损失。
+     */
+    const memorySection = () => {
+      assemblyCalls += 1;
+      if (assemblyCalls <= 3) diag(`assemble#${assemblyCalls}: block=${memory.text.length}chars via section`);
+      return memory.text;
+    };
+
+    if (ctx.systemPrompt?.section) {
+      const disposeMemorySection = ctx.systemPrompt.section({
         name: "nexusmemory-memory",
-        order: 900,
+        order: 950,
         // 记忆正文可能含 {{ }}，必须关闭变量插值，否则整个 prompt 组装会抛错。
         interpolate: false,
-        // 组装期同步只读缓存；空块返回空串，DSH 会丢弃空贡献。
-        text: () => {
-          assemblyCalls += 1;
-          if (assemblyCalls <= 3) diag(`assemble#${assemblyCalls}: block=${memory.text.length}chars`);
-          return memory.text;
-        }
+        text: memorySection
       });
-      if (typeof disposeContext === "function") disposers.push(disposeContext);
+      if (typeof disposeMemorySection === "function") disposers.push(disposeMemorySection);
     }
 
     // 采集层 + 刷新触发：user/message 既是最新的检索 query，也是候选事实来源。
@@ -406,6 +426,7 @@ async function applyPlugin(ctx, rawConfig) {
     };
 
     let diagEventCount = 0;
+    let diagRefreshCount = 0;
     const seenCapture = new Set();
     const captureModule = config.capture === "off"
       ? null
@@ -442,7 +463,9 @@ async function applyPlugin(ctx, rawConfig) {
           const cwd =
             session?.header?.cwd ?? session?.cwd ?? session?.meta?.cwd ?? cwdFromSessionLog(session?.id) ?? null;
           diag(
-            `event#${diagEventCount}: keys=${Object.keys(session ?? {}).join(",")} cwd=${cwd} ` +
+            `event#${diagEventCount}: sessionKeys=${Object.keys(session ?? {}).join(",")} ` +
+              `eventKeys=${Object.keys(event ?? {}).join(",")} cwd=${cwd} ` +
+              `text=${userMessageText(event).trim().length}chars ` +
               `scope=${config.project ? "project" : config.projectFromWorkspace ? "workspace" : "all"}`
           );
         }
