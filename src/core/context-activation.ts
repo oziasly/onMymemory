@@ -6,13 +6,49 @@ import type { ScopeSpec } from "./scope.js";
 import type { ActivatedContext, ContextNode, OkfMetadata } from "../types/schema.js";
 import type { NexusDatabase } from "../storage/sqlite.js";
 
+/**
+ * 估算文本的 token 数。
+ *
+ * 旧实现是 `length / 4`（英文经验值），对中文会低估约 2.5 倍——实测一段混合
+ * 中英文上下文系统估 900 token、实际约 1254（低估 39%），导致 `tokenBudget`
+ * 契约失效（预算 5000 实际注入约 7000）。见总纲 §3.2。
+ *
+ * 现按字符类别分别估算：CJK/假名/谚文约 1.6 字符/token，其余约 4 字符/token，
+ * 再乘 1.1 安全系数（tokenizer 未知，宁可略保守）。
+ */
 export function estimateTokens(text: string): number {
-  return Math.ceil(text.length / 4);
+  if (!text) return 0;
+  const cjk = (text.match(/[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) ?? []).length;
+  const rest = text.length - cjk;
+  return Math.ceil((cjk / 1.6 + rest / 4) * 1.1);
 }
 
-function nodeScore(seedIds: Set<string>, nodeId: string, content: string): number {
+/**
+ * 冲突/取代关系是否应体现在打分上。
+ *
+ * 旧实现用 `content.includes("contradict")` 判断——正文里只要出现这个词就给
+ * 节点加分（哪怕是在讨论别人的实现）。改为按**边类型**判定（见总纲 §3.8）。
+ */
+function hasConflictEdge(db: NexusDatabase, nodeId: string): boolean {
+  try {
+    const row = db
+      .prepare(
+        `SELECT 1 AS hit FROM edges
+         WHERE (source = ? OR target = ?) AND relation_type IN ('contradict', 'supersedes')
+         LIMIT 1`
+      )
+      .get(nodeId, nodeId) as { hit: number } | undefined;
+    return Boolean(row);
+  } catch {
+    return false;
+  }
+}
+
+function nodeScore(db: NexusDatabase, seedIds: Set<string>, nodeId: string): number {
   let score = seedIds.has(nodeId) ? 1 : 0.5;
-  if (content.includes("relation: contradict") || content.includes("contradict")) score += 0.1;
+  // 只有"确实通过 contradict / supersedes 边相连"的图扩展节点才加一点权重，
+  // 不再看正文里有没有出现 "contradict" 这个词。
+  if (hasConflictEdge(db, nodeId)) score += 0.1;
   return score;
 }
 
@@ -70,7 +106,7 @@ export function activateContext(
         name: record.name,
         type: record.type,
         content,
-        score: candidate?.score ?? nodeScore(seedSet, id, content),
+        score: candidate?.score ?? nodeScore(db, seedSet, id),
         reason: candidate?.reason ?? "graph",
         confidence: provenance.confidence,
         source_type: provenance.source_type,
