@@ -3,7 +3,7 @@ import { expandSubgraph, getNodeRecord, searchNodes } from "./graph.js";
 import { applyActivationFeedback } from "./feedback.js";
 import { readRawSnippet } from "../storage/raw-store.js";
 import type { ScopeSpec } from "./scope.js";
-import type { ActivatedContext, ContextNode, OkfMetadata } from "../types/schema.js";
+import type { ActivatedContext, ContextNode, GraphEdge, OkfMetadata } from "../types/schema.js";
 import type { NexusDatabase } from "../storage/sqlite.js";
 
 /**
@@ -50,6 +50,47 @@ function nodeScore(db: NexusDatabase, seedIds: Set<string>, nodeId: string): num
   // 不再看正文里有没有出现 "contradict" 这个词。
   if (hasConflictEdge(db, nodeId)) score += 0.1;
   return score;
+}
+
+/**
+ * 把一个节点的冲突/取代关系渲染成上下文里的一两行。
+ *
+ * 之前这些边只存在于图里：`contradict` 在扩展时还被优先拉进来，但渲染只输出
+ * 类型/来源/正文，模型看到两段并列文字并不知道它们互相矛盾（"能存不能讲"）。
+ * 这里只处理 contradict / supersedes 两类，且目标必须在本次入选集合内，
+ * 避免为了渲染再去读一堆无关节点。
+ */
+const RELATION_LABELS: Record<string, (other: string, otherId: string) => string> = {
+  contradict: (other, otherId) => `⚠ Conflicts with ${other} (${otherId}) — 两种说法都保留，需要时以用户当前要求为准`,
+  supersedes: (other, otherId) => `↑ Supersedes ${other} (${otherId}) — 本条更新`,
+  distinct_from: (other, otherId) => `≠ Distinct from ${other} (${otherId}) — 人已裁定两者不是同一件事`
+};
+
+function relationLines(
+  db: NexusDatabase,
+  nodeId: string,
+  selected: Set<string>,
+  edges: GraphEdge[]
+): string[] {
+  const lines: string[] = [];
+  for (const edge of edges) {
+    const other = edge.source === nodeId ? edge.target : edge.target === nodeId ? edge.source : null;
+    if (!other || !selected.has(other)) continue;
+    const record = getNodeRecord(db, other);
+    if (!record) continue;
+    if (edge.relation_type === "supersedes") {
+      // 方向很重要：本条取代别人，还是被别人取代。
+      const label =
+        edge.source === nodeId
+          ? RELATION_LABELS.supersedes!
+          : (name: string, id: string) => `↑ Superseded by ${name} (${id}) — 本条为历史`;
+      lines.push(label(record.name, other));
+      continue;
+    }
+    const render = RELATION_LABELS[edge.relation_type];
+    if (render) lines.push(render(record.name, other));
+  }
+  return lines;
 }
 
 function resolveProvenance(metadata: OkfMetadata): {
@@ -122,15 +163,20 @@ export function activateContext(
 
   const ranked = nodes.sort((a, b) => b.score - a.score);
   const selected: ContextNode[] = [];
+  // 关系行只指向"最终真的进了上下文"的节点，避免指向被预算剪掉的条目。
+  const selectedIds = new Set<string>();
   let context = `# NexusMemory Activated Context\n\nQuery: ${query}\n`;
   let estimated = estimateTokens(context);
 
   for (const node of ranked) {
     const provenanceLine = `Source type: ${node.source_type ?? "unknown"}\nConfidence: ${node.confidence?.toFixed(2) ?? "unknown"}\nVerified by: ${node.verified_by ?? "none"}\nRaw sources: ${node.raw_source_count ?? 0}\nEvidence edges: ${node.evidence_count ?? 0}`;
-    const section = `\n\n## ${node.name} (${node.id})\nType: ${node.type}\nReason: ${node.reason}\n${provenanceLine}\n\n${node.content}\n`;
+    const relations = relationLines(db, node.id, selectedIds, subgraph.edges);
+    const relationBlock = relations.length > 0 ? `${relations.join("\n")}\n` : "";
+    const section = `\n\n## ${node.name} (${node.id})\nType: ${node.type}\nReason: ${node.reason}\n${provenanceLine}\n${relationBlock}\n${node.content}\n`;
     const sectionTokens = estimateTokens(section);
     if (estimated + sectionTokens > tokenBudget && selected.length > 0) continue;
     selected.push(node);
+    selectedIds.add(node.id);
     context += section;
     estimated += sectionTokens;
     if (estimated >= tokenBudget) break;
