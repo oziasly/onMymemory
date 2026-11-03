@@ -84,14 +84,16 @@ query time.
 | `edges` | `parent_hubs` (as `part_of`) + `connections`; unique per (source, target, relation_type); confidence/weight/decay for the feedback loop |
 | `aliases` | node aliases plus `normalized_alias` for exact alias lookup |
 | `node_fts` | FTS5 virtual table (`id UNINDEXED, name, aliases, summary, bigrams`); `bigrams` holds Han 2-grams of **name, aliases and summary** |
+| `facts` | single-valued slots (version / ip / port / hostname) per node, keyed by `subject_key` + slot; conflict detection queries this instead of scanning files |
 | `raw_sources`, `ingest_jobs`, `assets` | ingest pipeline state |
 | `proposals`, `mutation_queue`, `locks` | human review, durable mutations, concurrency |
 | `activation_events`, `suppressed_pairs` | retrieval feedback loop material |
 
 Write path (`create_node` / `update_node` / `remember`): after the Markdown
-file is written, `upsertNode` syncs `nodes`, `aliases`, `node_fts`, and
+file is written, `upsertNode` syncs `nodes`, `aliases`, `node_fts`, `facts` and
 `edges` in a single transaction; `delete_node` removes the corresponding
-edges/aliases/FTS/asset rows. `rebuild_index` re-derives all of it from the
+edges/aliases/FTS/facts/asset rows. Detection reads `facts` plus a bounded FTS
+pool, so a write costs the same whether the library holds 200 or 2000 nodes. `rebuild_index` re-derives all of it from the
 Markdown files, across all scopes.
 
 Retrieval (`search_nodes`) runs four passes and fuses them with reciprocal rank
