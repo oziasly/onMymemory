@@ -18,7 +18,7 @@ import { generateAnchorProposals, generateDecayProposals, listActivationEvents }
 import { enqueueIngest, getIngestJob, retryFailedJobs, runIngestJob } from "../core/ingest.js";
 import { inspectLocks } from "../core/locking.js";
 import { readOkfNode } from "../core/okf.js";
-import { createProposal, decideProposal, listProposals } from "../core/proposals.js";
+import { bulkDismissLegacyConflicts, createProposal, decideProposal, listProposals, planConflicts } from "../core/proposals.js";
 import { rebuildIndex, validateIndex } from "../core/rebuild-index.js";
 import { type ScopeSpec } from "../core/scope.js";
 import { type NexusDatabase } from "../storage/sqlite.js";
@@ -97,7 +97,16 @@ export const facadeToolDefinitions = [
     inputSchema: {
       type: "object",
       properties: {
-        action: ACTION(["list", "decide", "create", "lint_decay", "suggest_anchors", "events"]),
+        action: ACTION([
+          "list",
+          "decide",
+          "create",
+          "lint_decay",
+          "suggest_anchors",
+          "events",
+          "plan",
+          "bulk_dismiss"
+        ]),
         status: { type: "string" },
         id: { type: "string" },
         decision: { type: "string", description: "Ruling for decide: keep_independent | alias_absorb | approve_merge | accept_relation | downgrade_relation | delete_relation | keep_contradiction | supersede | dismiss_conflict" },
@@ -186,6 +195,8 @@ export function facadeDispatch(name: string, args: Record<string, unknown>, db: 
         return generateAnchorProposals(db, { minCooccurrence: args.min_cooccurrence !== undefined ? Number(args.min_cooccurrence) : undefined });
       }
       if (action === "events") return listActivationEvents(db, args.limit !== undefined ? Number(args.limit) : 50);
+      if (action === "plan") return planConflicts(db, args.sampleSize !== undefined ? Number(args.sampleSize) : 5);
+      if (action === "bulk_dismiss") return bulkDismissLegacyConflicts(db);
       throw new Error(`nexus_review: unknown action: ${action}`);
 
     case "nexus_ingest":
