@@ -1,6 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import "./test-utils.js";
+
+// 这些用例逐次断言回写结果，关掉节流窗口（默认 60s 会把第二次激活合并掉）。
+beforeEach(() => {
+  setFeedbackWritebackInterval(0);
+  resetFeedbackWritebackClock();
+});
 import { activateContext } from "../src/core/context-activation.js";
+import { resetFeedbackWritebackClock, setFeedbackWritebackInterval } from "../src/core/feedback.js";
 import { createNode, addRelation } from "../src/core/evolution.js";
 import {
   applyActivationFeedback,
@@ -162,6 +169,49 @@ describe("keep_independent suppression", () => {
     recordSuppressedPair(db, "n1", "n2");
     const matches = detectSimilarNodes(db, { id: "n2", name: "Long Unique Name A" }, 0.8);
     expect(matches).toEqual([]);
+    db.close();
+  });
+});
+
+describe("feedback writeback throttling", () => {
+  it("节流窗口内只更新 SQLite 的 usage 信号，不碰 OKF、不产生 commit", () => {
+    const db = openDatabase();
+    createNode({ type: "concept", id: "throttle/a", name: "Throttle A", summary: "A." }, {}, db);
+    createNode({ type: "concept", id: "throttle/b", name: "Throttle B", summary: "B." }, {}, db);
+    addRelation("throttle/a", "throttle/b", "supports", { weight: 0.5 }, {}, db);
+
+    // 第一次调用：reset 把计时归零 → 必然回写，同时建立窗口起点
+    setFeedbackWritebackInterval(60 * 60 * 1000);
+    resetFeedbackWritebackClock();
+    const first = activateContext(db, "Throttle A", 5000);
+    expect(first.feedback?.writeback).not.toBe(false);
+    const weightAfterFirst = readOkfNode("throttle/a").metadata.connections.at(-1)?.weight;
+
+    // 第二次调用：落在 1 小时窗口内 → 只写 SQLite
+    const second = activateContext(db, "Throttle A", 5000);
+    expect(second.feedback?.writeback).toBe(false);
+    expect(second.feedback?.edges_updated).toBe(0);
+    // OKF 未被改动（权重保持第一次回写后的值）
+    expect(readOkfNode("throttle/a").metadata.connections.at(-1)?.weight).toBe(weightAfterFirst);
+    db.close();
+  });
+
+  it("窗口外恢复回写", () => {
+    const db = openDatabase();
+    createNode({ type: "concept", id: "throttle/c", name: "Throttle C", summary: "C." }, {}, db);
+    createNode({ type: "concept", id: "throttle/d", name: "Throttle D", summary: "D." }, {}, db);
+    addRelation("throttle/c", "throttle/d", "supports", { weight: 0.5 }, {}, db);
+
+    setFeedbackWritebackInterval(1);
+    resetFeedbackWritebackClock();
+    activateContext(db, "Throttle C", 5000);
+    // 等到窗口过期
+    const started = Date.now();
+    while (Date.now() - started < 5) {
+      // 忙等 5ms，确保 1ms 窗口已过
+    }
+    const fresh = activateContext(db, "Throttle C", 5000);
+    expect(fresh.feedback?.writeback).not.toBe(false);
     db.close();
   });
 });

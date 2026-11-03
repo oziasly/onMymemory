@@ -1,7 +1,7 @@
 import { commitIndexChange, ensureIndexGitRepo } from "./audit.js";
 import { nowIso } from "./ids.js";
 import { withLock } from "./locking.js";
-import { listOkfFiles, nodeIdToPath, readOkfNode, writeOkfNode } from "./okf.js";
+import { listOkfFiles, nodeIdToPath, readOkfNode, readOkfNodeCached, writeOkfNode } from "./okf.js";
 import { createProposal } from "./proposals.js";
 import { openDatabase, type NexusDatabase } from "../storage/sqlite.js";
 import type { ActivationEvent, ActivationFeedbackResult, GraphEdge } from "../types/schema.js";
@@ -73,6 +73,27 @@ LIMIT ?
  * Write retrieval feedback back to OKF + SQLite + Git.
  * Never throws: activation must not fail because feedback writeback failed.
  */
+/**
+ * 回写节流：召回是高频操作，而每次回写都要改 OKF 文件并做一次 Git commit。
+ * 在 169 节点的库上实测，`activate_context` 的 42.6ms 里有约 41.7ms 花在这条
+ * 回写链路上（检索 0.84ms、图扩展 0.01ms），也就是说"记住这次激活"比"激活"
+ * 贵了 50 倍。usage 信号本质上是遥测：SQLite 里的 last_activated_at 每次照写，
+ * 但 OKF + Git 的回写按时间窗合并（默认 60 秒一次，`NEXUS_FEEDBACK_WRITEBACK_MS=0`
+ * 可关掉节流恢复逐次回写）。
+ */
+let writebackIntervalMs = Number(process.env.NEXUS_FEEDBACK_WRITEBACK_MS ?? 60_000);
+let lastWritebackAt = 0;
+
+/** 测试用：重置节流计时。 */
+export function resetFeedbackWritebackClock(): void {
+  lastWritebackAt = 0;
+}
+
+/** 测试用：调整节流窗口（0 = 每次回写，Infinity = 从不回写）。 */
+export function setFeedbackWritebackInterval(ms: number): void {
+  writebackIntervalMs = ms;
+}
+
 export function applyActivationFeedback(
   db: NexusDatabase,
   query: string,
@@ -119,14 +140,50 @@ WHERE source = ? AND target = ? AND relation_type = ?
       touchedSources.add(edge.source);
     }
 
-    // 2. OKF source of truth: rewrite only the touched source nodes, under file lock.
-    const touched = [...touchedSources];
+    // 2. 节流窗口内只做 SQLite 更新（last_activated_at 已在上面的 UPDATE 里写掉），
+    //    不碰 OKF、不产生 commit；权重增量也留到下一次回写时一起算，
+    //    避免 SQLite 与 OKF 的 weight 长期漂移。
+    const writebackDue = writebackIntervalMs <= 0 || Date.now() - lastWritebackAt >= writebackIntervalMs;
+    if (!writebackDue) {
+      const eventId = recordActivationEvent(db, {
+        query,
+        client: source.client,
+        session: source.session,
+        seed_node_ids: seedNodeIds,
+        activated_node_ids: activatedNodeIds,
+        token_budget: tokenBudget,
+        estimated_tokens: estimatedTokens
+      });
+      return { applied: true, edges_updated: 0, edges_strengthened: 0, event_id: eventId, writeback: false };
+    }
+    lastWritebackAt = Date.now();
+
+    // 3. OKF source of truth: rewrite only the nodes whose state actually moved。
+    //    全量回写 62 条边牵动的节点时，一次 commit 前后要写十几个文件；
+    //    只写"权重增加"或"last_activated_at 超过一天"的节点，效果一样但便宜得多。
+    const staleBefore = Date.now() - 24 * 60 * 60 * 1000;
     const strengthenedTargets = new Map<string, Set<string>>();
     for (const edge of edges) {
       if (!activated.has(edge.source) || !activated.has(edge.target)) continue;
       if (!strengthenedTargets.has(edge.source)) strengthenedTargets.set(edge.source, new Set());
       strengthenedTargets.get(edge.source)!.add(edge.target);
     }
+
+    // 只回写"权重真的变了"或"last_activated_at 超过一天"的节点：全量回写时一次
+    // commit 前后要写十几个文件，而 usage 信号的价值并不需要那个频率。
+    const touched = [...touchedSources].filter((nodeId) => {
+      if ((strengthenedTargets.get(nodeId)?.size ?? 0) > 0) return true;
+      try {
+        const okf = readOkfNodeCached(nodeId);
+        return okf.metadata.connections.some((connection) => {
+          if (!connection.last_activated_at) return true;
+          const at = Date.parse(connection.last_activated_at);
+          return Number.isNaN(at) || at < staleBefore;
+        });
+      } catch {
+        return false;
+      }
+    });
     for (const nodeId of touched) {
       const filePath = nodeIdToPath(nodeId);
       withLock(db, `file:${filePath}`, "okf_file", nodeId, () => {

@@ -131,6 +131,8 @@ export type ActivationFeedbackResult = {
   applied: boolean;
   edges_updated: number;
   edges_strengthened: number;
+  /** false = 处于节流窗口内，只更新了 SQLite 的 usage 信号，未回写 OKF/Git。 */
+  writeback?: boolean;
   event_id?: number;
   commit?: { committed: boolean; hash?: string; message: string };
   error?: string;
