@@ -114,12 +114,12 @@ activate_context(query, budget)
   → 质量惩罚：低置信 & 无来源的记忆降权（×0.5 / 0.75 / 0.9），只乘一次
   → 图扩展：从种子沿边扩 2 跳，优先 part_of > contradict > supersedes > supports
   → 装包：正文装不下 → 降级为索引行（- [type] 名称 (id)），索引行也装不下才剪掉
-  → 写回激活反馈：边的 last_activated_at、共激活边 weight += 0.05
+  → 写回激活反馈：SQLite 每次更新 last_activated_at；OKF+Git 回写按 60 秒窗口合并
 ```
 
 每条候选都带 `per_path`（哪几路命中、各自名次与贡献），排序因此可审计。
 
-实测检索延迟 **0.58 ms**（163 节点，无 scope）/ **0.63 ms**（带 `project:` scope）；当前库 166 节点。
+召回稳态实测 **4.2 ms**（含激活反馈；首次含回写约 69 ms），检索本身 0.58 ms（163 节点，无 scope）/ **0.63 ms**（带 `project:` scope）；当前库 166 节点。
 
 ## 模型看到什么
 
