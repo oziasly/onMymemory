@@ -89,6 +89,70 @@ export function parseOkfMarkdown(markdown: string, filePath?: string): OkfNode {
   };
 }
 
+// ---------------------------------------------------------------------------
+// 读缓存（召回热路径用）
+// ---------------------------------------------------------------------------
+
+/**
+ * 召回每次会读十几个节点的文件并解析 YAML——在 169 节点的库上单次
+ * `activate_context` 就要几十毫秒。这里给**只读**路径加一层按 mtime 失效的
+ * LRU：写入仍走 `readOkfNode` 原函数（写前改 metadata 会污染缓存对象），
+ * 而 `writeOkfNode` 会主动让对应路径失效，所以不存在读到旧内容的问题。
+ */
+type NodeCacheEntry = { mtimeMs: number; node: OkfNode };
+
+const NODE_CACHE_LIMIT = 512;
+const nodeCache = new Map<string, NodeCacheEntry>();
+
+export const okfReadCache = {
+  hits: 0,
+  misses: 0,
+  reset(): void {
+    okfReadCache.hits = 0;
+    okfReadCache.misses = 0;
+  },
+  clear(): void {
+    nodeCache.clear();
+  }
+};
+
+/** 按 mtime 失效的只读缓存；仅供渲染类调用方使用。 */
+export function readOkfNodeCached(filePathOrId: string): OkfNode {
+  const filePath = filePathOrId.endsWith(".md") ? filePathOrId : nodeIdToPath(filePathOrId);
+  let mtimeMs = 0;
+  try {
+    mtimeMs = fs.statSync(filePath).mtimeMs;
+  } catch {
+    nodeCache.delete(filePath);
+    return readOkfNode(filePath);
+  }
+
+  const cached = nodeCache.get(filePath);
+  if (cached && cached.mtimeMs === mtimeMs) {
+    okfReadCache.hits += 1;
+    // LRU：命中后移到队尾
+    nodeCache.delete(filePath);
+    nodeCache.set(filePath, cached);
+    return cached.node;
+  }
+
+  okfReadCache.misses += 1;
+  const node = readOkfNode(filePath);
+  nodeCache.delete(filePath);
+  nodeCache.set(filePath, { mtimeMs, node });
+  if (nodeCache.size > NODE_CACHE_LIMIT) {
+    const oldest = nodeCache.keys().next().value;
+    if (oldest !== undefined) nodeCache.delete(oldest);
+  }
+  return node;
+}
+
+/** 写入后显式失效（mtime 精度不足时兜底）。 */
+export function invalidateOkfCache(filePathOrId: string): void {
+  const filePath = filePathOrId.endsWith(".md") ? filePathOrId : nodeIdToPath(filePathOrId);
+  nodeCache.delete(filePath);
+}
+
 export function readOkfNode(filePathOrId: string): OkfNode {
   const filePath = filePathOrId.endsWith(".md") ? filePathOrId : nodeIdToPath(filePathOrId);
   const markdown = fs.readFileSync(filePath, "utf8");

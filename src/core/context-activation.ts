@@ -1,7 +1,7 @@
-import { readOkfNode } from "./okf.js";
-import { expandSubgraph, getNodeRecord, searchNodes } from "./graph.js";
+import { readOkfNodeCached } from "./okf.js";
+import { expandSubgraph, getNodeRecord, getNodeRecords, searchNodes } from "./graph.js";
 import { applyActivationFeedback } from "./feedback.js";
-import { readRawSnippet } from "../storage/raw-store.js";
+import { readRawSnippetCached } from "../storage/raw-store.js";
 import type { ScopeSpec } from "./scope.js";
 import type { ActivatedContext, ContextNode, GraphEdge, OkfMetadata } from "../types/schema.js";
 import type { NexusDatabase } from "../storage/sqlite.js";
@@ -134,15 +134,18 @@ export function activateContext(
   const nodes: ContextNode[] = [];
   const seedMax = candidates.reduce((max, candidate) => Math.max(max, candidate.score), 0);
 
+  // 一次取回整张子图的 id→{name,type}，避免每个节点一条 SQL。
+  const records = getNodeRecords(db, subgraph.nodeIds);
+
   for (const id of subgraph.nodeIds) {
     // Expansion may cross planes through edges (a project node connecting to a
     // user node). Keep nodes that are in scope or reachable as graph context.
-    const record = getNodeRecord(db, id);
+    const record = records.get(id);
     if (!record) continue;
     try {
-      const okf = readOkfNode(id);
+      const okf = readOkfNodeCached(id);
       const rawSnippets = okf.metadata.raw_sources
-        .map((source) => readRawSnippet(source.path, 1200))
+        .map((source) => readRawSnippetCached(source.path, 1200))
         .filter(Boolean)
         .map((snippet, index) => `Raw excerpt ${index + 1}:\n${snippet}`)
         .join("\n\n");

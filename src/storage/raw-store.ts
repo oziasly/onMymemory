@@ -87,6 +87,58 @@ export function readTextPreview(rawPath: string, maxChars = 12000): string {
   return buffer.toString("utf8").slice(0, maxChars);
 }
 
+/**
+ * raw 片段缓存（召回热路径用）。
+ *
+ * 同一个节点的同一段摘录在多次召回里会被反复读取；按 (绝对路径, maxChars, mtime)
+ * 缓存即可，且不改变"raw 是只读层"的约定。
+ */
+type SnippetEntry = { key: string; text: string };
+const SNIPPET_CACHE_LIMIT = 256;
+const snippetCache = new Map<string, SnippetEntry>();
+
+export const rawSnippetCache = {
+  hits: 0,
+  misses: 0,
+  reset(): void {
+    rawSnippetCache.hits = 0;
+    rawSnippetCache.misses = 0;
+  },
+  clear(): void {
+    snippetCache.clear();
+  }
+};
+
+export function readRawSnippetCached(rawPath: string, maxChars = 2000): string {
+  let absolutePath = "";
+  let mtimeMs = 0;
+  try {
+    absolutePath = resolveRawPath(rawPath);
+    mtimeMs = fs.statSync(absolutePath).mtimeMs;
+  } catch {
+    return "";
+  }
+  const cacheKey = `${absolutePath}\u0000${maxChars}`;
+  const versioned = `${mtimeMs}`;
+  const cached = snippetCache.get(cacheKey);
+  if (cached && cached.key === versioned) {
+    rawSnippetCache.hits += 1;
+    snippetCache.delete(cacheKey);
+    snippetCache.set(cacheKey, cached);
+    return cached.text;
+  }
+
+  rawSnippetCache.misses += 1;
+  const text = readRawSnippet(rawPath, maxChars);
+  snippetCache.delete(cacheKey);
+  snippetCache.set(cacheKey, { key: versioned, text });
+  if (snippetCache.size > SNIPPET_CACHE_LIMIT) {
+    const oldest = snippetCache.keys().next().value;
+    if (oldest !== undefined) snippetCache.delete(oldest);
+  }
+  return text;
+}
+
 export function readRawSnippet(rawPath: string, maxChars = 2000): string {
   try {
     return readTextPreview(rawPath, maxChars);
