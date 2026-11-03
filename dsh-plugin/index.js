@@ -9,14 +9,15 @@
  * 3. 动态层：把当轮相关记忆渲染成记忆块，经 `systemPrompt.context` 注入——
  *    该 provider 每次组装都会被求值，因此不需要往会话消息里插东西，也就不会
  *    被会话压缩吃掉（对比 engram 的 agent/pre-step + user message 方案）。
- * 4. 事件订阅：`session/event` 的 `user/message` 是当轮检索 query 的来源
- *    （自动捕获 F2 尚未实现，下一步接入）。
+ * 4. 采集层：订阅 `session/event` 的 `user/message`——同一段文本既是当轮检索
+ *    的 query，也是自动捕获（F2）的输入；捕获按规则抽取 + 四态回报（默认 light）。
  *
  * 关键约束（见 docs/DSH接入方式对比.md §4）：
  * - 记忆正文**不得**参与 `{{变量}}` 插值 → context 必须 `interpolate: false`；
  * - 组装期必须是纯渲染（同步、无 I/O、无写库），因此记忆块在事件回调里异步
  *   算好后缓存，provider 只读缓存。
  */
+import { createHash } from "node:crypto";
 import { appendFileSync, mkdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -32,6 +33,7 @@ const DIST_ENTRY = join(HERE, "..", "dist", "src", "server", "tools.js");
 const APPLY_ERROR_LOG = join(homedir(), ".dsh", "logs", "nexusmemory-apply-error.log");
 
 const MODES = new Set(["facade", "full"]);
+const CAPTURE_MODES = new Set(["off", "light", "eager"]);
 const PROJECT_ID = /^[a-z0-9][a-z0-9_-]*$/i;
 
 /** 校验并归一化插件配置；非法值直接抛错（学 engram 的显式报错，不静默降级）。 */
@@ -50,6 +52,10 @@ function normalizeConfig(raw) {
   if (!Number.isFinite(injectBudget) || injectBudget < 100 || injectBudget > 4000) {
     throw new Error(`[nexusmemory] injectBudget must be a number within 100..4000, got ${JSON.stringify(config.injectBudget)}`);
   }
+  const capture = config.capture ?? "light";
+  if (!CAPTURE_MODES.has(capture)) {
+    throw new Error(`[nexusmemory] capture must be one of off|light|eager, got ${JSON.stringify(capture)}`);
+  }
   const toolTimeoutMs = Number(config.toolTimeoutMs ?? 60000);
   if (!Number.isFinite(toolTimeoutMs) || toolTimeoutMs <= 0) {
     throw new Error(`[nexusmemory] toolTimeoutMs must be positive, got ${JSON.stringify(config.toolTimeoutMs)}`);
@@ -62,6 +68,7 @@ function normalizeConfig(raw) {
     injectMemory: config.injectMemory !== false,
     injectBudget,
     injectMaxNodes: Number(config.injectMaxNodes ?? 6),
+    capture,
     log: config.log !== false
   };
 }
@@ -276,12 +283,43 @@ async function applyPlugin(ctx, rawConfig) {
     }
 
     // 采集层 + 刷新触发：user/message 既是最新的检索 query，也是候选事实来源。
+    const seenCapture = new Set();
+    const captureModule = config.capture === "off"
+      ? null
+      : await import("../dist/src/core/capture.js");
+
+    const capture = (text, sessionId) => {
+      if (!captureModule) return;
+      const key = createHash("sha1").update(`${sessionId}\u0000${text}`).digest("hex").slice(0, 16);
+      // 事件可能被重放（重启/续跑），同一段文本只处理一次。
+      if (seenCapture.has(key)) return;
+      seenCapture.add(key);
+      try {
+        const result = captureModule.captureText(openDatabase(), text, {
+          mode: config.capture,
+          session: sessionId,
+          parentHubs: config.project ? [`projects/${config.project}`] : undefined
+        });
+        if (result.outcomes.length > 0 && config.log) {
+          ctx.logger?.info?.(`[nexusmemory] capture: ${captureModule.formatCaptureReceipt(result)}`);
+        }
+      } catch (error) {
+        // 捕获失败不影响对话，也不静默：留下原因。
+        ctx.logger?.warn?.(`[nexusmemory] capture failed: ${error?.message ?? error}`);
+      }
+    };
+
     const disposeEvent = ctx.on?.("session/event", (session, event) => {
       const type = event?.type;
       if (type === "user/message") {
+        const message = event?.message ?? event;
+        // 别的插件注入的消息不作为捕获来源（防回声）。
+        const sourceKind = String(message?.source?.kind ?? "");
+        if (sourceKind.startsWith("plugin:")) return;
         const text = userMessageText(event).trim();
         if (!text) return;
         refresh(text.slice(0, 200));
+        capture(text, String(session?.id ?? "default"));
       }
       // turn/start 刻意不刷新：它与 user/message 的到达顺序不确定，用它清空/重建
       // 会把刚算好的记忆块抹掉；项目画像已在 apply 的首次 refresh 里建立。
@@ -309,7 +347,7 @@ async function applyPlugin(ctx, rawConfig) {
   if (stale && config.log) ctx.logger?.warn?.(`[nexusmemory] ${stale}`);
   if (config.log) {
     ctx.logger?.info?.(
-      `[nexusmemory] ${defs.length} tools (${config.mode}) · inject=${config.injectMemory ? `${config.injectBudget}tok` : "off"} · ` +
+      `[nexusmemory] ${defs.length} tools (${config.mode}) · inject=${config.injectMemory ? `${config.injectBudget}tok` : "off"} · capture=${config.capture} · ` +
         `memory=${storageRoot}${stale ? " · 构建已过期，需重启宿主" : ""}`
     );
   }

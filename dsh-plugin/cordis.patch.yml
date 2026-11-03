@@ -16,6 +16,8 @@
 #   injectMemory    是否每轮注入记忆块，默认 true；false 则退回"模型自己调工具"
 #   injectBudget    记忆块 token 预算，默认 600（100..4000）
 #   injectMaxNodes  最多展开几条正文，默认 6
+#   capture         自动捕获档位 off|light|eager，默认 light
+#                   （light 只认"记住/以后/约定/必须"这类显式指令）
 - insert:
     - id: nexusmemory
       name: nexusmemory-dsh
