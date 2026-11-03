@@ -21,7 +21,8 @@
     "list-proposals": "node --import tsx src/cli/list-proposals.ts",
     "decide-proposal": "node --import tsx src/cli/decide-proposal.ts",
     "lint-retrieval": "node --import tsx src/cli/lint-retrieval.ts",
-    "remember": "node --import tsx src/cli/remember.ts"
+    "remember": "node --import tsx src/cli/remember.ts",
+    "repair-index": "node --import tsx src/cli/repair-index.ts"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.13.0",

@@ -1,6 +1,15 @@
 import fs from "node:fs";
 import { commitIndexChange, ensureIndexGitRepo } from "./audit.js";
-import { nodeIdToPath, normalizeConnection, normalizeMetadata, readOkfNode, writeOkfNode, listOkfFiles } from "./okf.js";
+import {
+  isValidConnection,
+  listOkfFiles,
+  nodeIdToPath,
+  normalizeConnection,
+  normalizeMetadata,
+  readOkfNode,
+  VALID_NODE_TYPES,
+  writeOkfNode
+} from "./okf.js";
 import { detectSimilarNodes, createProposal, rejectProposalsReferencing } from "./proposals.js";
 import { raiseConflictProposals } from "./conflicts.js";
 import { nowIso, randomId, safeNodeIdFromName } from "./ids.js";
@@ -86,6 +95,8 @@ export function createNode(input: CreateNodeInput, source: MutationSource = {}, 
   superseded_edges: number;
 } {
   ensureIndexGitRepo();
+  assertWritableNode(input);
+  if (input.parent_hubs?.length) ensurePlaneHubs(input.parent_hubs, db, source);
   const id = input.id ?? safeNodeIdFromName(input.name, input.type.replace("/", "_"));
   const filePath = nodeIdToPath(id);
   const mutationId = recordMutation(db, "create_node", id, filePath, input, source);
@@ -354,6 +365,49 @@ export function statementToName(statement: string, maxChars = 48): string {
  * 4. a `user/...` parent hub;
  * 5. fall back to the node type (legacy global, e.g. `claim/...`).
  */
+/** 平面锚点：`user` 或 `projects/<pid>`，被引用时按需自动创建（PRD §3.4）。 */
+const PLANE_HUB = /^(?:user|projects\/[a-z0-9][a-z0-9_-]*)$/i;
+
+/** 写入前的显式校验：非法输入在 API 边界就报错，而不是落成坏数据。 */
+function assertWritableNode(input: { type: string; connections?: OkfConnection[] }): void {
+  if (!VALID_NODE_TYPES.has(input.type as OkfNodeType)) {
+    throw new Error(
+      `Unsupported node type: ${input.type}. Allowed: ${[...VALID_NODE_TYPES].join(", ")}`
+    );
+  }
+  for (const [index, connection] of (input.connections ?? []).entries()) {
+    if (!isValidConnection(connection)) {
+      throw new Error(
+        `connections[${index}] requires both target and relation (got ${JSON.stringify(connection)})`
+      );
+    }
+  }
+}
+
+/**
+ * 让被引用的平面锚点（`user` / `projects/<pid>`）真实存在。
+ *
+ * 历史上有 9 个节点的 parent_hubs 指向根本不存在的项目 hub，导致
+ * `validate-index` 一直报 missing parent hub，而这些引用本身是有意义的。
+ * 创建时补一个最小 hub 节点，比删掉引用更保值。
+ */
+function ensurePlaneHubs(hubs: string[], db: NexusDatabase, source: MutationSource): void {
+  for (const hub of hubs) {
+    if (!PLANE_HUB.test(hub)) continue;
+    if (nodeExists(db, hub)) continue;
+    createNode(
+      {
+        id: hub,
+        name: hub.startsWith("projects/") ? `项目：${hub.slice("projects/".length)}` : "用户级记忆",
+        type: "hub",
+        summary: `平面锚点（首次被引用时自动创建）：${hub}。`
+      },
+      source,
+      db
+    );
+  }
+}
+
 export function rememberIdPrefix(input: Pick<RememberInput, "id" | "scope" | "parent_hubs" | "type">): string {
   if (input.id?.trim()) return input.id.trim();
   if (input.scope) {

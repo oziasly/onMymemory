@@ -7,7 +7,7 @@ import type { OkfConnection, OkfMetadata, OkfNode, OkfNodeType } from "../types/
 
 const FRONT_MATTER_RE = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
 
-const VALID_NODE_TYPES = new Set<OkfNodeType>([
+export const VALID_NODE_TYPES = new Set<OkfNodeType>([
   "concept",
   "claim",
   "project",
@@ -135,6 +135,15 @@ export function markdownSummary(content: string, maxChars = 1200): string {
     .replace(/^# .+$/gm, "")
     .trim()
     .slice(0, maxChars);
+}
+
+/**
+ * 一条连接是否具备最低限度信息：目标与关系。缺任何一个都没法参与图运算，
+ * 写进 Markdown 只会变成"看起来像边、实际不可用"的垃圾（实测 5 条）。
+ */
+export function isValidConnection(connection: { target?: unknown; relation?: unknown }): boolean {
+  return typeof connection.target === "string" && connection.target.length > 0
+    && typeof connection.relation === "string" && connection.relation.length > 0;
 }
 
 export function validateOkfNode(node: OkfNode): string[] {
