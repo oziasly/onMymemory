@@ -156,6 +156,7 @@ activate_context(query, budget)
 | `npm run enqueue-ingest -- <file>` + `run-ingest-job -- <job>` | 原始文件摄入（两步） |
 | `npm run list-proposals` / `decide-proposal -- <id> <action>` | 人工裁决队列 |
 | `npm run lint-retrieval -- decay\|anchors\|events` | 衰减/锚点提议、激活流水 |
+| `npm run repair-index [-- --apply]` | 修复历史坏数据（空边、未知类型、悬空锚点），默认干跑 |
 
 MCP 客户端接入（Cursor / Claude Code / Windsurf）与 DSH 插件加载方式见 [README.md](README.md) 的对应章节；工具面默认 6 个门面工具，`NEXUS_TOOL_MODE=full` 时暴露全部 22 个。
 

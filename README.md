@@ -165,6 +165,13 @@ npm run lint-retrieval -- anchors    # raise suggest_anchor proposals for co-act
 npm run lint-retrieval -- events     # list recent activation events
 ```
 
+Repair historical damage (empty edges, unknown node types, dangling anchors); dry-run by default:
+
+```bash
+npm run repair-index            # report only
+npm run repair-index -- --apply # write, one Git commit
+```
+
 Review proposals:
 
 ```bash
