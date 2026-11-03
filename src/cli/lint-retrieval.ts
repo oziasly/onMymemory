@@ -1,4 +1,6 @@
 import { generateDecayProposals, generateAnchorProposals, listActivationEvents } from "../core/feedback.js";
+import { raiseObservationProposals } from "../core/observation-lint.js";
+import { raiseProcedureProposals } from "../core/procedure-lint.js";
 import { openDatabase } from "../storage/sqlite.js";
 import { optionalNumber, runCli } from "./cli-utils.js";
 
@@ -23,9 +25,19 @@ runCli(() => {
         const limit = optionalNumber(args[1], 50);
         return listActivationEvents(db, limit);
       }
+      case "observations": {
+        const minEvidence = optionalNumber(args[1], 3);
+        const limit = optionalNumber(args[2], 10);
+        return raiseObservationProposals(db, { minEvidence, limit });
+      }
+      case "procedures": {
+        const limit = optionalNumber(args[1], 5);
+        const minSteps = optionalNumber(args[2], 3);
+        return raiseProcedureProposals(db, { limit, minSteps });
+      }
       default:
         return {
-          usage: "npm run lint-retrieval -- <decay|anchors|events> [args]",
+          usage: "npm run lint-retrieval -- <decay|anchors|events|observations|procedures> [args]",
           commands: {
             decay: "Raise decay_review proposals for low-confidence/inactive edges. Args: [inactive_days=365] [low_confidence=0.4]",
             anchors: "Raise suggest_anchor proposals for co-activated pairs. Args: [min_cooccurrence=5]",
