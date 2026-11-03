@@ -187,13 +187,18 @@ export function nodeExists(db: NexusDatabase, nodeId: string): boolean {
 
 function insertFts(db: NexusDatabase, metadata: OkfMetadata, content: string): void {
   db.prepare("DELETE FROM node_fts WHERE id = ?").run(metadata.id);
-  const bigramSource = `${metadata.name} ${metadata.aliases.join(" ")}`;
+  const summary = markdownSummary(content);
+  // Bigrams cover name + aliases **and the summary body**: unicode61 does not
+  // segment Chinese, so a CJK word that appears only in the summary was
+  // unreachable ("黄灯策略" could not find a node whose body contains it).
+  // Measured before the change: a summary-only query matched zero rows.
+  const bigramSource = `${metadata.name} ${metadata.aliases.join(" ")} ${summary}`;
   const bigrams = cjkBigrams(bigramSource).join(" ");
   db.prepare("INSERT INTO node_fts (id, name, aliases, summary, bigrams) VALUES (?, ?, ?, ?, ?)").run(
     metadata.id,
     metadata.name,
     metadata.aliases.join(" "),
-    markdownSummary(content),
+    summary,
     bigrams
   );
 }
