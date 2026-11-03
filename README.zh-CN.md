@@ -158,8 +158,10 @@ activate_context(query, budget)
 | `npm run lint-retrieval -- decay\|anchors\|events` | 衰减/锚点提议、激活流水 |
 | `npm run repair-index [-- --apply]` | 修复历史坏数据（空边、未知类型、悬空锚点），默认干跑 |
 | `nexus_review action=lint_observations` | 把攒够 3 条证据的主体提成"观察"提议（人工批准后落图） |
-| `npm run report` | 生成 `storage/report.html`：全库快照（节点/观察/待裁决/冲突/最近激活） |
+| `nexus_review action=lint_procedures` | 从历史会话的**成功命令序列**提炼"过程"提议 |
+| `npm run report` | 生成 `storage/report.html`：全库快照 + 搜索/类型过滤/排序（离线单文件） |
 | `npm run procedure -- <id> --ok\|--fail` | 记录一次过程记忆的执行结果（`--list` 查看成功率） |
+| `npm run backfill-history [-- --apply]` | 把 DSH 历史会话回填进记忆（默认干跑，只统计） |
 | `npm run bench [-- --quick]` | 跑写入/召回/token 基准并对照预算（临时库，不碰真实 storage） |
 
 MCP 客户端接入（Cursor / Claude Code / Windsurf）与 DSH 插件加载方式见 [README.md](README.md) 的对应章节；工具面默认 6 个门面工具，`NEXUS_TOOL_MODE=full` 时暴露全部 22 个。
@@ -170,13 +172,13 @@ MCP 客户端接入（Cursor / Claude Code / Windsurf）与 DSH 插件加载方�
 
 按影响排序，不修饰：
 
-1. **自动捕获只有规则版**：`capture: light`（默认）只认显式记忆指令（记住/以后/约定/必须/不要…），`eager` 才额外认槽位事实；疑问句、代码块、工具回声一律丢弃。覆盖窄是有意的——宁可漏记，也不灌库。历史会话回填还没做。
+1. **自动捕获只有规则版**：`capture: light`（默认）只认显式记忆指令（记住/以后/约定/必须/不要…），`eager` 才额外认槽位事实；疑问句、代码块、Markdown 结构行、工具回声一律丢弃。覆盖窄是有意的——宁可漏记，也不灌库。历史会话可回填，但默认只落到用户平面（会话 cwd 与项目 id 不是同一套命名）。
 2. **自动注入是首版**：记忆块已接 `systemPrompt.context`，但检索仍是关键词 + 图扩展（无向量），同一轮内的 query 只取用户消息前 200 字。
 3. **没有向量轨**：检索已是 RRF 融合（多路命中互相加强，`per_path` 可审计），但同义改写（例如「作用域」↔「scope」）仍可能漏召。
 4. **冲突可见但覆盖有限**：`contradict`/`supersedes` 能在召回里渲染成一行，人裁定"这两条不是一回事"会写入 `distinct_from` 边（删库重建后仍在）；但只有图里已连边的节点会被讲到，未连边的同主题说法仍靠槽位规则发现。
 5. **观察层是摘取式的**：`observation` 取"该主体下最新的一条断言"作为信念文本，不做 LLM 归纳；`refute` 只能由人发起，没有自动否定。
-6. **过程性记忆要人建**：`type: procedure` 支持步骤、前置条件与成功/失败计数，但没有"从成功会话里自动提炼流程"的能力。
-7. **可见性只是快照**：`npm run report` 生成静态 HTML，能看不能改；没有交互式面板。
+6. **过程提炼只认命令序列**：`lint_procedures` 从会话日志的"连续成功命令"提炼步骤，覆盖不到没有 shell 证据的流程（比如纯 UI 操作）。
+7. **面板能看不能改**：`npm run report` 生成的自包含 HTML 支持搜索/过滤/排序，但不提供写操作（改记忆仍走工具与 CLI）。
 8. **库内是明文**：注入与捕获出口会脱敏常见凭据/PII，但 `storage/index/**.md` 本身不加密、无密级；且 Git 历史让"真删除"不成立。密级/加密按当前取舍**不做**。
 9. **CI 只做基础校验**：typecheck、单测、`bench:quick` 预算、`repair-index` 幂等；没有覆盖率门槛与多平台矩阵。**仍无 LICENSE 文件**（`package.json` 为 `private`），复用前请先确认授权。
 10. **DSH 版本兼容未声明**：插件在进程内 `import` 编译产物，`npm run build` 后**必须重启宿主**才会生效。
