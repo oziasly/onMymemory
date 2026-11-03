@@ -1,4 +1,5 @@
-import { commitIndexChange, ensureIndexGitRepo } from "./audit.js";
+import { ensureIndexGitRepo } from "./audit.js";
+import { enqueueEdgeRefresh, flushWriteback, setWritebackInterval } from "./writeback-queue.js";
 import { nowIso } from "./ids.js";
 import { withLock } from "./locking.js";
 import { listOkfFiles, nodeIdToPath, readOkfNode, readOkfNodeCached, writeOkfNode } from "./okf.js";
@@ -92,6 +93,7 @@ export function resetFeedbackWritebackClock(): void {
 /** 测试用：调整节流窗口（0 = 每次回写，Infinity = 从不回写）。 */
 export function setFeedbackWritebackInterval(ms: number): void {
   writebackIntervalMs = ms;
+  setWritebackInterval(ms);
 }
 
 export function applyActivationFeedback(
@@ -140,28 +142,9 @@ WHERE source = ? AND target = ? AND relation_type = ?
       touchedSources.add(edge.source);
     }
 
-    // 2. 节流窗口内只做 SQLite 更新（last_activated_at 已在上面的 UPDATE 里写掉），
-    //    不碰 OKF、不产生 commit；权重增量也留到下一次回写时一起算，
-    //    避免 SQLite 与 OKF 的 weight 长期漂移。
-    const writebackDue = writebackIntervalMs <= 0 || Date.now() - lastWritebackAt >= writebackIntervalMs;
-    if (!writebackDue) {
-      const eventId = recordActivationEvent(db, {
-        query,
-        client: source.client,
-        session: source.session,
-        seed_node_ids: seedNodeIds,
-        activated_node_ids: activatedNodeIds,
-        token_budget: tokenBudget,
-        estimated_tokens: estimatedTokens
-      });
-      return { applied: true, edges_updated: 0, edges_strengthened: 0, event_id: eventId, writeback: false };
-    }
-    lastWritebackAt = Date.now();
-
-    // 3. OKF source of truth: rewrite only the nodes whose state actually moved。
-    //    全量回写 62 条边牵动的节点时，一次 commit 前后要写十几个文件；
-    //    只写"权重增加"或"last_activated_at 超过一天"的节点，效果一样但便宜得多。
-    const staleBefore = Date.now() - 24 * 60 * 60 * 1000;
+    // 2. usage 信号是遥测：SQLite 已经更新完毕，剩下的"读文件、改连接、写盘、
+    //    提交"全部交给 writeback-queue 在窗口末尾批量完成。
+    //    之前这一步在前台每次召回要花掉 42.6ms 里的 41.7ms。
     const strengthenedTargets = new Map<string, Set<string>>();
     for (const edge of edges) {
       if (!activated.has(edge.source) || !activated.has(edge.target)) continue;
@@ -169,48 +152,22 @@ WHERE source = ? AND target = ? AND relation_type = ?
       strengthenedTargets.get(edge.source)!.add(edge.target);
     }
 
-    // 只回写"权重真的变了"或"last_activated_at 超过一天"的节点：全量回写时一次
-    // commit 前后要写十几个文件，而 usage 信号的价值并不需要那个频率。
-    const touched = [...touchedSources].filter((nodeId) => {
-      if ((strengthenedTargets.get(nodeId)?.size ?? 0) > 0) return true;
-      try {
-        const okf = readOkfNodeCached(nodeId);
-        return okf.metadata.connections.some((connection) => {
-          if (!connection.last_activated_at) return true;
-          const at = Date.parse(connection.last_activated_at);
-          return Number.isNaN(at) || at < staleBefore;
-        });
-      } catch {
-        return false;
-      }
-    });
-    for (const nodeId of touched) {
-      const filePath = nodeIdToPath(nodeId);
-      withLock(db, `file:${filePath}`, "okf_file", nodeId, () => {
-        const node = readOkfNode(nodeId);
-        const targetSet = strengthenedTargets.get(nodeId) ?? new Set<string>();
-        let changed = false;
-        node.metadata.connections = node.metadata.connections.map((connection) => {
-          const strengthened = activated.has(nodeId) && targetSet.has(connection.target);
-          const nextWeight = strengthened
-            ? Math.min(1, (connection.weight ?? 1) + STRENGTHEN_DELTA)
-            : connection.weight ?? 1;
-          const nextActivatedAt = activated.has(nodeId) ? now : connection.last_activated_at ?? null;
-          if (connection.last_activated_at === nextActivatedAt && (connection.weight ?? 1) === nextWeight) {
-            return connection;
-          }
-          changed = true;
-          return { ...connection, last_activated_at: nextActivatedAt, weight: nextWeight, updated_at: now };
-        });
-        if (changed) {
-          node.metadata.updated_at = now;
-          writeOkfNode(node);
-        }
-      });
-    }
+    // 只回写"权重真的变了"的节点（即共同激活的边所在的源节点）。
+    // 早先还包含"last_activated_at 超过一天"的节点，但那会让每次 flush 读几十个
+    // 文件；而 OKF 里的 last_activated_at 只是信息字段，衰减判定读的是 SQLite，
+    // 不值得为它付这个代价。
+    const touched = [...strengthenedTargets.keys()];
 
-    // 3. One Git commit covering the whole writeback.
-    const commit = commitIndexChange(`feat(index): activation feedback for "${query.slice(0, 60)}"`);
+    let writeback: "immediate" | "queued" | "none" = "none";
+    if (touched.length > 0) {
+      enqueueEdgeRefresh(
+        { nodeIds: touched, now },
+        `feat(index): activation feedback for "${query.slice(0, 60)}"`,
+        { delayMs: writebackIntervalMs }
+      );
+      writeback = writebackIntervalMs <= 0 ? "immediate" : "queued";
+    }
+    const commit = writeback === "immediate" ? flushWriteback().commit : undefined;
 
     // 4. Record the activation event for co-occurrence mining.
     const eventId = recordActivationEvent(db, {
@@ -223,7 +180,7 @@ WHERE source = ? AND target = ? AND relation_type = ?
       estimated_tokens: estimatedTokens
     });
 
-    return { applied: true, edges_updated: edgesUpdated, edges_strengthened: edgesStrengthened, event_id: eventId, commit };
+    return { applied: true, edges_updated: edgesUpdated, edges_strengthened: edgesStrengthened, event_id: eventId, commit, writeback };
   } catch (error) {
     return {
       applied: false,

@@ -3,11 +3,13 @@ import "./test-utils.js";
 
 // 这些用例逐次断言回写结果，关掉节流窗口（默认 60s 会把第二次激活合并掉）。
 beforeEach(() => {
+  resetWritebackQueue();
   setFeedbackWritebackInterval(0);
   resetFeedbackWritebackClock();
 });
 import { activateContext } from "../src/core/context-activation.js";
 import { resetFeedbackWritebackClock, setFeedbackWritebackInterval } from "../src/core/feedback.js";
+import { flushWriteback, pendingWritebackCount, resetWritebackQueue } from "../src/core/writeback-queue.js";
 import { createNode, addRelation } from "../src/core/evolution.js";
 import {
   applyActivationFeedback,
@@ -174,44 +176,63 @@ describe("keep_independent suppression", () => {
 });
 
 describe("feedback writeback throttling", () => {
-  it("节流窗口内只更新 SQLite 的 usage 信号，不碰 OKF、不产生 commit", () => {
+  it("默认排队：召回合并不碰 OKF，flush 之后才落盘并提交", () => {
     const db = openDatabase();
-    createNode({ type: "concept", id: "throttle/a", name: "Throttle A", summary: "A." }, {}, db);
-    createNode({ type: "concept", id: "throttle/b", name: "Throttle B", summary: "B." }, {}, db);
-    addRelation("throttle/a", "throttle/b", "supports", { weight: 0.5 }, {}, db);
+    createNode({ type: "concept", id: "queue/a", name: "Queue A", summary: "A." }, {}, db);
+    createNode({ type: "concept", id: "queue/b", name: "Queue B", summary: "B." }, {}, db);
+    addRelation("queue/a", "queue/b", "supports", { weight: 0.5 }, {}, db);
 
-    // 第一次调用：reset 把计时归零 → 必然回写，同时建立窗口起点
+    resetWritebackQueue();
     setFeedbackWritebackInterval(60 * 60 * 1000);
     resetFeedbackWritebackClock();
-    const first = activateContext(db, "Throttle A", 5000);
-    expect(first.feedback?.writeback).not.toBe(false);
-    const weightAfterFirst = readOkfNode("throttle/a").metadata.connections.at(-1)?.weight;
 
-    // 第二次调用：落在 1 小时窗口内 → 只写 SQLite
-    const second = activateContext(db, "Throttle A", 5000);
-    expect(second.feedback?.writeback).toBe(false);
-    expect(second.feedback?.edges_updated).toBe(0);
-    // OKF 未被改动（权重保持第一次回写后的值）
-    expect(readOkfNode("throttle/a").metadata.connections.at(-1)?.weight).toBe(weightAfterFirst);
+    const first = activateContext(db, "Queue A", 5000);
+    expect(first.feedback?.writeback).toBe("queued");
+    // 已入队但没写盘：OKF 里权重仍是原始值
+    expect(pendingWritebackCount()).toBeGreaterThan(0);
+    expect(readOkfNode("queue/a").metadata.connections.at(-1)?.weight).toBe(0.5);
+
+    const flushed = flushWriteback();
+    expect(flushed.written).toBeGreaterThan(0);
+    expect(readOkfNode("queue/a").metadata.connections.at(-1)?.weight).toBeCloseTo(0.55);
+    expect(pendingWritebackCount()).toBe(0);
     db.close();
   });
 
-  it("窗口外恢复回写", () => {
+  it("连续多次召回只 flush 一次，队列随之清空", () => {
     const db = openDatabase();
-    createNode({ type: "concept", id: "throttle/c", name: "Throttle C", summary: "C." }, {}, db);
-    createNode({ type: "concept", id: "throttle/d", name: "Throttle D", summary: "D." }, {}, db);
-    addRelation("throttle/c", "throttle/d", "supports", { weight: 0.5 }, {}, db);
+    createNode({ type: "concept", id: "queue/c", name: "Queue C", summary: "C." }, {}, db);
+    createNode({ type: "concept", id: "queue/d", name: "Queue D", summary: "D." }, {}, db);
+    addRelation("queue/c", "queue/d", "supports", { weight: 0.5 }, {}, db);
 
-    setFeedbackWritebackInterval(1);
+    resetWritebackQueue();
+    setFeedbackWritebackInterval(60 * 60 * 1000);
     resetFeedbackWritebackClock();
-    activateContext(db, "Throttle C", 5000);
-    // 等到窗口过期
-    const started = Date.now();
-    while (Date.now() - started < 5) {
-      // 忙等 5ms，确保 1ms 窗口已过
-    }
-    const fresh = activateContext(db, "Throttle C", 5000);
-    expect(fresh.feedback?.writeback).not.toBe(false);
+    activateContext(db, "Queue C", 5000);
+    activateContext(db, "Queue C", 5000);
+    expect(pendingWritebackCount()).toBeGreaterThan(0);
+
+    const flushed = flushWriteback();
+    expect(flushed.written).toBeGreaterThan(0);
+    expect(pendingWritebackCount()).toBe(0);
+    // 两次激活各自 +0.05，一次 flush 落盘
+    expect(readOkfNode("queue/c").metadata.connections.at(-1)?.weight).toBeCloseTo(0.6);
+    db.close();
+  });
+
+  it("窗口为 0 时立即回写（旧行为，供 CLI 与测试使用）", () => {
+    const db = openDatabase();
+    createNode({ type: "concept", id: "immediate/c", name: "Immediate C", summary: "C." }, {}, db);
+    createNode({ type: "concept", id: "immediate/d", name: "Immediate D", summary: "D." }, {}, db);
+    addRelation("immediate/c", "immediate/d", "supports", { weight: 0.5 }, {}, db);
+
+    resetWritebackQueue();
+    setFeedbackWritebackInterval(0);
+    resetFeedbackWritebackClock();
+    const result = activateContext(db, "Immediate C", 5000);
+    expect(result.feedback?.writeback).toBe("immediate");
+    expect(pendingWritebackCount()).toBe(0);
+    expect(readOkfNode("immediate/c").metadata.connections.at(-1)?.weight).toBeCloseTo(0.55);
     db.close();
   });
 });
