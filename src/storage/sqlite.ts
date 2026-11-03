@@ -11,6 +11,10 @@ export function openDatabase(dbPath?: string): NexusDatabase {
   const db = new DatabaseConstructor(dbPath ?? paths.dbPath);
   db.pragma("journal_mode = WAL");
   db.pragma("foreign_keys = ON");
+  // FTS5 deletes spill to temp files; keep them in memory so rebuild_index
+  // still works when the process cannot write to the system temp directory
+  // (sandboxed/landlocked environments fail with SQLITE_CANTOPEN otherwise).
+  db.pragma("temp_store = MEMORY");
   initDb(db);
   return db;
 }
