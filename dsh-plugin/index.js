@@ -25,6 +25,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dispatchTool, toolDefinitions } from "../dist/src/server/tools.js";
 import { facadeToolDefinitions } from "../dist/src/server/facade.js";
+import { ensureStorageDirs } from "../dist/src/config.js";
 
 export const name = "nexusmemory";
 export const inject = ["tools", "systemPrompt"];
@@ -81,6 +82,12 @@ function normalizeConfig(raw) {
     // 默认跟随会话工作区（cwd → 项目 id），显式 project 优先。
     projectFromWorkspace: config.projectFromWorkspace !== false,
     projectMap,
+    // 面板：通过宿主 web 服务器的同源路由提供，默认 /nexus/report。
+    report: config.report !== false,
+    reportPath: typeof config.reportPath === "string" && config.reportPath.startsWith("/")
+      ? config.reportPath
+      : "/nexus/report",
+    reportToken: config.reportToken ? String(config.reportToken) : undefined,
     toolTimeoutMs,
     injectMemory: config.injectMemory !== false,
     injectBudget,
@@ -385,6 +392,111 @@ async function applyPlugin(ctx, rawConfig) {
         text: memorySection
       });
       if (typeof disposeMemorySection === "function") disposers.push(disposeMemorySection);
+    }
+
+    /**
+     * 可见性面板的 HTTP 出口。
+     *
+     * 只生成一个 HTML 文件是不够的：文件在服务器上，而浏览器在另一台设备上
+     * （手机 / 隧道），根本打不开。这里挂到宿主自己的 web 服务器上，同源访问。
+     * 内存里缓存 5 秒，避免连点刷新时反复扫库与跑 git log。
+     */
+    if (config.report && ctx.webServer?.register) {
+      let cached = { at: 0, html: "" };
+      let reportModule = null;
+      const renderReport = async () => {
+        if (Date.now() - cached.at < 5000 && cached.html) return cached.html;
+        reportModule ??= await import("../dist/src/core/report.js");
+        const { buildReport } = reportModule;
+        const db = openDatabase();
+        try {
+          const { html } = buildReport(db);
+          cached = { at: Date.now(), html };
+          return html;
+        } finally {
+          db.close();
+        }
+      };
+
+      const disposeReport = ctx.webServer.register({
+        kind: "exact",
+        path: config.reportPath,
+        handler: async (req, res) => {
+          if (config.reportToken) {
+            const url = new URL(req.url ?? "/", "http://localhost");
+            if (url.searchParams.get("token") !== config.reportToken) {
+              res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
+              res.end("需要 ?token=<reportToken>");
+              return;
+            }
+          }
+          if (req.method !== "GET" && req.method !== "HEAD") {
+            res.writeHead(405, { allow: "GET, HEAD" });
+            res.end();
+            return;
+          }
+          try {
+            const html = await renderReport();
+            res.writeHead(200, {
+              "content-type": "text/html; charset=utf-8",
+              "cache-control": "no-store"
+            });
+            res.end(req.method === "HEAD" ? undefined : html);
+          } catch (error) {
+            res.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
+            res.end(`面板生成失败：${String(error?.message ?? error)}`);
+          }
+        }
+      });
+      if (typeof disposeReport === "function") disposers.push(disposeReport);
+
+      const statsPath = `${config.reportPath.replace(/\/report$/, "")}/stats`;
+      const disposeStats = ctx.webServer.register({
+        kind: "exact",
+        path: statsPath,
+        handler: (req, res) => {
+          if (config.reportToken) {
+            const url = new URL(req.url ?? "/", "http://localhost");
+            if (url.searchParams.get("token") !== config.reportToken) {
+              res.writeHead(403, { "content-type": "application/json; charset=utf-8" });
+              res.end(JSON.stringify({ error: "forbidden" }));
+              return;
+            }
+          }
+          try {
+            const db = openDatabase();
+            try {
+              const count = (sql) => Number(db.prepare(sql).get()?.c ?? 0);
+              res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+              res.end(
+                JSON.stringify({
+                  nodes: count("SELECT COUNT(*) c FROM nodes"),
+                  observations: count("SELECT COUNT(*) c FROM nodes WHERE type = 'observation'"),
+                  procedures: count("SELECT COUNT(*) c FROM nodes WHERE type = 'procedure'"),
+                  pending: count("SELECT COUNT(*) c FROM proposals WHERE status = 'pending'"),
+                  root: (() => {
+                    try {
+                      return ensureStorageDirs().root;
+                    } catch {
+                      return config.storageRoot ?? "(unknown)";
+                    }
+                  })(),
+                  panel: config.reportPath
+                })
+              );
+            } finally {
+              db.close();
+            }
+          } catch (error) {
+            res.writeHead(500, { "content-type": "application/json; charset=utf-8" });
+            res.end(JSON.stringify({ error: String(error?.message ?? error) }));
+          }
+        }
+      });
+      if (typeof disposeStats === "function") disposers.push(disposeStats);
+      diag(`report route registered: ${config.reportPath} (token=${Boolean(config.reportToken)})`);
+    } else if (config.report) {
+      diag("report route NOT registered: ctx.webServer missing");
     }
 
     // 采集层 + 刷新触发：user/message 既是最新的检索 query，也是候选事实来源。

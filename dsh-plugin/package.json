@@ -3,12 +3,33 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "DeepSeek Harness bundle: expose NexusMemory's memory tools to the agent.",
+  "description": "NexusMemory 的 DSH 插件：本地优先的长期记忆——每轮注入相关记忆、自动捕获你陈述的约定、并把冲突与新证据交给人裁决。",
   "main": "index.js",
-  "files": ["index.js", "cordis.patch.yml"],
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "cordis.patch.dev.yml",
+    "README.md"
+  ],
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web"
     }
-  }
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "memory",
+    "agent-memory",
+    "local-first"
+  ]
 }
