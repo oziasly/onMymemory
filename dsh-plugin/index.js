@@ -46,16 +46,23 @@ const DIAG_LOG =
  * 服务缺失时返回 undefined。
  */
 function optionalService(ctx, name) {
-  try {
-    if (typeof ctx?.reflect?.get === "function") return ctx.reflect.get(name);
-  } catch {
-    // 回落到直接读
+  // 按"最不需要依赖"的顺序尝试。Cordis 4 的 `ctx.get(name)` 是官方入口
+  // （reflect.d.ts: "Read a service from the store without the inject requirement"）；
+  // `ctx.reflect` 与 `ctx.webServer` 都是代理属性，未 inject 时会直接抛错。
+  const attempts = [
+    () => (typeof ctx?.get === "function" ? ctx.get(name) : undefined),
+    () => (typeof ctx?.reflect?.get === "function" ? ctx.reflect.get(name) : undefined),
+    () => ctx?.[name]
+  ];
+  for (const attempt of attempts) {
+    try {
+      const value = attempt();
+      if (value !== undefined && value !== null) return value;
+    } catch {
+      // 这个入口被代理挡住了，换下一个
+    }
   }
-  try {
-    return ctx?.[name];
-  } catch {
-    return undefined;
-  }
+  return undefined;
 }
 
 function diag(message) {
@@ -523,7 +530,7 @@ async function applyPlugin(ctx, rawConfig) {
       }
       diag(`report route registered: ${config.reportPath} (token=${Boolean(config.reportToken)})`);
     } else if (config.report) {
-      diag("report route NOT registered: ctx.webServer missing");
+      diag("report route NOT registered: webServer service not reachable via ctx.get/reflect/direct");
     }
 
     // 采集层 + 刷新触发：user/message 既是最新的检索 query，也是候选事实来源。
