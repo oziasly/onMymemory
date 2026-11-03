@@ -26,6 +26,7 @@ import { fileURLToPath } from "node:url";
 import { dispatchTool, toolDefinitions } from "../dist/src/server/tools.js";
 import { facadeToolDefinitions } from "../dist/src/server/facade.js";
 import { ensureStorageDirs } from "../dist/src/config.js";
+import { decideProposal, dismissProposal, listProposals } from "../dist/src/core/proposals.js";
 
 export const name = "nexusmemory";
 export const inject = ["tools", "systemPrompt"];
@@ -524,6 +525,118 @@ async function applyPlugin(ctx, rawConfig) {
         }
       });
       if (typeof disposeStats === "function") disposers.push(disposeStats);
+
+      /** 读请求体（限长，避免被塞大文件）。 */
+      const readJsonBody = (req) =>
+        new Promise((resolve, reject) => {
+          let raw = "";
+          req.on("data", (chunk) => {
+            raw += chunk;
+            if (raw.length > 256 * 1024) {
+              reject(new Error("request body too large"));
+              req.destroy();
+            }
+          });
+          req.on("end", () => {
+            try {
+              resolve(raw ? JSON.parse(raw) : {});
+            } catch (error) {
+              reject(new Error(`invalid JSON body: ${String(error?.message ?? error)}`));
+            }
+          });
+          req.on("error", reject);
+        });
+
+      const guardToken = (req, res) => {
+        if (!config.reportToken) return true;
+        const url = new URL(req.url ?? "/", "http://localhost");
+        if (url.searchParams.get("token") === config.reportToken) return true;
+        res.writeHead(403, { "content-type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ error: "forbidden" }));
+        return false;
+      };
+
+      // 待裁决队列：面板的数据源
+      const disposeProposals = webServer.register({
+        kind: "exact",
+        path: `${config.reportPath.replace(/\/report$/, "")}/api/proposals`,
+        handler: (req, res) => {
+          if (!guardToken(req, res)) return;
+          try {
+            const db = openDatabase();
+            try {
+              const rows = listProposals("pending", db);
+              res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+              res.end(
+                JSON.stringify({
+                  pending: rows.map((proposal) => ({
+                    id: proposal.id,
+                    type: proposal.type,
+                    created_at: proposal.created_at,
+                    subject:
+                      proposal.payload.subject ??
+                      proposal.payload.title ??
+                      proposal.payload.source_name ??
+                      proposal.payload.source_id ??
+                      proposal.payload.name ??
+                      null,
+                    reason: proposal.payload.reason ?? null,
+                    steps: Array.isArray(proposal.payload.steps) ? proposal.payload.steps.length : null,
+                    proof_count: proposal.payload.proof_count ?? null
+                  }))
+                })
+              );
+            } finally {
+              db.close();
+            }
+          } catch (error) {
+            res.writeHead(500, { "content-type": "application/json; charset=utf-8" });
+            res.end(JSON.stringify({ error: String(error?.message ?? error) }));
+          }
+        }
+      });
+      if (typeof disposeProposals === "function") disposers.push(disposeProposals);
+
+      // 裁决：POST {id, action}。action 由人点按钮决定，服务端只做校验与执行。
+      const disposeDecide = webServer.register({
+        kind: "exact",
+        path: `${config.reportPath.replace(/\/report$/, "")}/api/decide`,
+        handler: async (req, res) => {
+          if (!guardToken(req, res)) return;
+          const send = (status, payload) => {
+            res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+            res.end(JSON.stringify(payload));
+          };
+          if (req.method !== "POST") {
+            send(405, { error: "POST required" });
+            return;
+          }
+          try {
+            const body = await readJsonBody(req);
+            const id = String(body.id ?? "");
+            const action = String(body.action ?? "");
+            if (!id || !action) {
+              send(400, { error: "id and action are required" });
+              return;
+            }
+            const db = openDatabase();
+            try {
+              const decided = action === "dismiss" ? dismissProposal(id, db) : decideProposal(id, action, db);
+              send(200, {
+                ok: true,
+                id: decided.id,
+                status: decided.status,
+                pending: listProposals("pending", db).length
+              });
+            } finally {
+              db.close();
+            }
+          } catch (error) {
+            send(400, { error: String(error?.message ?? error) });
+          }
+        }
+      });
+      if (typeof disposeDecide === "function") disposers.push(disposeDecide);
       } catch (error) {
         // 面板是可选能力：注册失败只影响 UI，记忆本身必须照常工作。
         diag(`report route registration failed: ${String(error?.message ?? error)}`);

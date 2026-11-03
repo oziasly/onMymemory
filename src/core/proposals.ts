@@ -354,6 +354,27 @@ function markProposal(db: NexusDatabase, proposal: Proposal, status: Proposal["s
 
 /** Reject every pending proposal whose payload references `nodeId` (used when a
  * node is deleted, so no dangling merge/relation review can be decided later). */
+/**
+ * 通用忽略：不应用任何图变更，只把提议标记为 rejected。
+ *
+ * 面板需要"忽略"这个动作对所有类型都成立——每个类型有自己的应用动作
+ * （approve_procedure / approve_merge / supersede…），但"这条我不想处理"
+ * 是统一的。
+ */
+export function dismissProposal(id: string, db: NexusDatabase = openDatabase()): Proposal {
+  const row = db.prepare("SELECT * FROM proposals WHERE id = ?").get(id) as Record<string, unknown> | undefined;
+  if (!row) throw new Error(`Proposal not found: ${id}`);
+  const proposal: Proposal = {
+    id: String(row.id),
+    type: String(row.type),
+    status: row.status as Proposal["status"],
+    payload: JSON.parse(String(row.payload_json)),
+    created_at: String(row.created_at),
+    decided_at: row.decided_at ? String(row.decided_at) : null
+  };
+  return markProposal(db, proposal, "rejected");
+}
+
 export function rejectProposalsReferencing(db: NexusDatabase, nodeId: string): number {
   let rejected = 0;
   for (const proposal of listProposals("pending", db)) {
