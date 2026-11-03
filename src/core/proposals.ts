@@ -6,6 +6,7 @@ import { normalizeText, nowIso, randomId } from "./ids.js";
 import { listOkfFiles, nodeIdToPath, readOkfNode, writeOkfNode, normalizeConnection } from "./okf.js";
 import { scopeSql, scopeOf, type ScopeSpec } from "./scope.js";
 import { applyObservation, refuteObservation } from "./observation.js";
+import { createNode } from "./evolution.js";
 import { nodeExists, openDatabase, runTransaction, upsertNode, upsertProposal, type NexusDatabase } from "../storage/sqlite.js";
 import type { OkfConnection, OkfMetadata, Proposal } from "../types/schema.js";
 
@@ -609,6 +610,34 @@ export function decideProposal(id: string, action: string, db: NexusDatabase = o
       return markProposal(db, proposal, "rejected");
     }
     throw new Error(`conflict_review supports keep_contradiction, supersede, dismiss_conflict; got ${action}`);
+  }
+
+  if (proposal.type === "form_procedure") {
+    if (action === "approve_procedure") {
+      const steps = Array.isArray(proposal.payload.steps) ? proposal.payload.steps.map(String) : [];
+      if (steps.length === 0) throw new Error("form_procedure requires steps");
+      const fingerprint = String(proposal.payload.fingerprint ?? "") || steps.join("|").slice(0, 10);
+      const title = String(proposal.payload.title ?? "").trim();
+      const name = `${title || `会话 ${String(proposal.payload.session_id ?? "").slice(0, 8)}`} 的成功步骤`;
+      createNode(
+        {
+          id: `procedures/${fingerprint}`,
+          name,
+          type: "procedure",
+          summary: `来自会话 ${String(proposal.payload.session_id ?? "")} 的成功命令序列（${steps.length} 步）。`,
+          steps,
+          success_count: 1,
+          source_type: "inference"
+        },
+        { session: "procedure_review" },
+        db
+      );
+      return markProposal(db, proposal, "applied");
+    }
+    if (action === "dismiss_procedure") {
+      return markProposal(db, proposal, "rejected");
+    }
+    throw new Error(`form_procedure supports approve_procedure / dismiss_procedure; got ${action}`);
   }
 
   if (proposal.type === "form_observation" || proposal.type === "refine_observation") {

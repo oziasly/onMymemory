@@ -88,6 +88,8 @@ export type CreateNodeInput = {
   /** 过程性记忆（type=procedure）专用。 */
   steps?: string[];
   preconditions?: string[];
+  success_count?: number;
+  failure_count?: number;
 };
 
 export function createNode(input: CreateNodeInput, source: MutationSource = {}, db: NexusDatabase = openDatabase()): {
@@ -118,7 +120,9 @@ export function createNode(input: CreateNodeInput, source: MutationSource = {}, 
         source_type: input.source_type,
         verified_by: input.verified_by,
         steps: input.steps,
-        preconditions: input.preconditions
+        preconditions: input.preconditions,
+        success_count: input.success_count,
+        failure_count: input.failure_count
       });
       const node = { metadata, content: `# ${input.name}\n\n${input.summary.trim()}\n` };
       const similar = detectSimilarNodes(db, { id, name: input.name, aliases: input.aliases }, 0.85, scopeSpecOf(id));

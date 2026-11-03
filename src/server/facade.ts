@@ -20,6 +20,7 @@ import { inspectLocks } from "../core/locking.js";
 import { readOkfNode } from "../core/okf.js";
 import { bulkDismissLegacyConflicts, createProposal, decideProposal, listProposals, planConflicts } from "../core/proposals.js";
 import { raiseObservationProposals } from "../core/observation-lint.js";
+import { raiseProcedureProposals } from "../core/procedure-lint.js";
 import { rebuildIndex, validateIndex } from "../core/rebuild-index.js";
 import { type ScopeSpec } from "../core/scope.js";
 import { type NexusDatabase } from "../storage/sqlite.js";
@@ -107,7 +108,8 @@ export const facadeToolDefinitions = [
           "events",
           "plan",
           "bulk_dismiss",
-          "lint_observations"
+          "lint_observations",
+          "lint_procedures"
         ]),
         status: { type: "string" },
         id: { type: "string" },
@@ -199,6 +201,13 @@ export function facadeDispatch(name: string, args: Record<string, unknown>, db: 
       if (action === "events") return listActivationEvents(db, args.limit !== undefined ? Number(args.limit) : 50);
       if (action === "plan") return planConflicts(db, args.sampleSize !== undefined ? Number(args.sampleSize) : 5);
       if (action === "bulk_dismiss") return bulkDismissLegacyConflicts(db);
+      if (action === "lint_procedures") {
+        return raiseProcedureProposals(db, {
+          sessionsDir: args.sessions ? String(args.sessions) : undefined,
+          limit: args.limit !== undefined ? Number(args.limit) : undefined,
+          minSteps: args.minSteps !== undefined ? Number(args.minSteps) : 3
+        });
+      }
       if (action === "lint_observations") {
         return raiseObservationProposals(db, {
           minEvidence: args.minEvidence !== undefined ? Number(args.minEvidence) : 3,
