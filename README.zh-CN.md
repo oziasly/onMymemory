@@ -1,0 +1,192 @@
+# NexusMemory
+
+> 本地优先的长期记忆：**Markdown 是真源，SQLite 只是可删可重建的缓存，每次写入留下一个 Git commit。**
+
+让 AI 记得住、查得回、改得动——而且你能用 `git diff` 看见它到底记住了什么。
+
+---
+
+## 它长什么样（可复现，非示意）
+
+在空库上跑这四条，你会得到完全一样的输出：
+
+```console
+$ npm run --silent search-nodes -- "黄灯" 3
+[]
+
+$ npm run --silent remember -- "黄灯是红灯前的过渡信号，车辆应减速准备停止。" claim
+{
+  "id": "claim/黄灯是红灯前的过渡信号车辆应减速准备停止_7d7ad2b2",
+  "path": "…/storage/index/claim/黄灯是红灯前的过渡信号车辆应减速准备停止_7d7ad2b2.md",
+  "similar_proposals": 0,
+  "conflict_proposals": 0,
+  "superseded_edges": 0
+}
+
+$ git -C storage/index log --oneline -1
+10e5518 feat(index): create claim/黄灯是红灯前的过渡信号车辆应减速准备停止_7d7ad2b2 from cli_session
+
+$ npm run --silent activate-context -- "黄灯" 1200
+{"query":"黄灯","token_budget":1200,"estimated_tokens":70,
+ "nodes":[{"id":"claim/黄灯是红灯前的过渡信号车辆应减速准备停止_7d7ad2b2",
+           "name":"黄灯是红灯前的过渡信号，车辆应减速准备停止","type":"claim",
+           "reason":"like","confidence":0.5,"source_type":"conversation"}]}
+```
+
+三步之内你能看到：**一次写入 → 一个 Git commit → 一次召回**。`reason` 告诉你这条是怎么被找到的（`like` = 子串命中，另有 `exact` / `alias` / `fts` / `graph`），`confidence` 与 `source_type` 告诉你有多可信。
+
+在真实库（166 节点）上，同样的调用会返回 6 条节点、62 条边，并把 18 条因预算不足的候选剪掉并如实报数（`pruned_nodes`）；检索延迟实测 **0.58 ms**。
+
+---
+
+## 它解决什么问题
+
+| 你担心的事 | 常见做法 | NexusMemory |
+|---|---|---|
+| 记忆存在哪？我打不开 | 向量库 / 云服务 / 私有格式 | `storage/index/` 下的 `.md` 文件，任何编辑器可读 |
+| 记错了、说法变了怎么办 | 覆盖写，或静默合并 | 写 `supersedes` / `contradict` 边，旧版本留作历史，人裁决 |
+| 谁在什么时候改的？ | 应用日志，过期即丢 | 每次写入 = 一个 Git commit，`git log` / `git diff` 可查 |
+| 会不会被模型幻觉污染？ | LLM 抽取 + LLM 判断 | **写入默认不调 LLM**（零 token），抽取只在摄入原始文件时发生 |
+| 索引坏了是不是记忆就没了？ | 数据即数据库 | 索引可 `rm` 掉，`npm run rebuild-index` 从 Markdown 原样重建 |
+| 删掉了是真删吗？ | 通常不说清 | 明确写清：工作区删了，**Git 历史仍保留**（见[数据与信任](#数据与信任)） |
+
+---
+
+## 60 秒上手
+
+要求：Node.js 20+、Git 在 `PATH` 上。
+
+```bash
+npm install
+npm run --silent init-storage                        # 建 storage/index 的 Git 仓库
+npm run --silent search-nodes -- "黄灯" 3            # ← 立刻有输出（新库为空，返回 []）
+npm run --silent remember -- "黄灯是红灯前的过渡信号，车辆应减速准备停止。" claim
+npm run --silent activate-context -- "黄灯" 1200
+```
+
+最后一条会打印一段可直接塞进提示词的记忆包（干净 JSON，可被 `jq` 处理——命令都带 `--silent` 就是为了去掉 npm 的横幅行）。
+
+实测：空库跑完这四步会依次输出 `[]`、一条 `claim/黄灯…` 的提交结果、一个 `nodes: 1` 的记忆包。
+
+**注意**：`npm run dev` 是 stdio MCP 服务，它不打印任何东西、等你用客户端连上来——所以它不在上手路径里。
+
+跑到这里你已经有了：一条可 `cat` 的记忆、一次可复现的召回、一个 `git log` 里能翻到的提交。
+
+---
+
+## 为什么是它：我们主动放弃的四种能力
+
+选型即取舍。下面每条都是**故意不做**，附原因——如果你需要它们，本仓库可能不是最优解。
+
+| 我们不做 | 原因 | 后果（诚实说） |
+|---|---|---|
+| **不接向量检索**（当前） | 关键词 + 图扩展在本机规模（~166 节点）已够用，且零模型下载、零依赖 | 开放域的模糊同义召回弱；中文靠 CJK bigram 覆盖，只到 name/alias |
+| **不让 LLM 自动裁决冲突** | 谁对谁错属于人的判断，系统只记录关系 | 需要人偶尔裁决（且我们当前的冲突检测器曾产生大量误报，见[当前局限](#当前局限)） |
+| **不做静默遗忘/自动归档** | 删除必须显式，且留痕 | 库会一直变大，需要定期 `lint-retrieval` 出提议 |
+| **不做记忆内容自动注入**（现状，正在补） | 现状只注入一段使用规范，由模型主动调工具 | **这是当前最大的短板**：模型不想起调工具，记忆就等于不存在 |
+
+反过来，我们**坚持**的四件事：Markdown 真源、Git 逐写审计、零 LLM 写入、6 个门面工具（内部 22 个）。
+
+---
+
+## 一次写入发生了什么
+
+非 LLM 路径，实测 **23.28 ms/节点**（含下面全部 6 步，2026-11-03，隔离临时库）：
+
+```text
+remember(statement)
+  → ① 突变入队 mutation_queue（可恢复）
+  → ② 文件锁 withLock
+  → ③ 相似检测 → 命中则出 merge_nodes 提议（不自动合并）
+  → ④ 写 OKF Markdown（真源）
+  → ⑤ 一个 SQLite 事务同步 nodes / aliases / node_fts / edges
+  → ⑥ 一次 Git commit（审计）
+```
+
+任何一步失败都会在 `mutation_queue` 里留下 `failed` 与原因，**不会假装成功**。
+
+## 一次召回发生了什么
+
+```text
+activate_context(query, budget)
+  → 4 路候选：exact(1.0) · alias(0.96) · like(0.78) · fts(0.70，含 CJK 2-gram)
+  → 质量惩罚：低置信 & 无来源的记忆降权（×0.5 / 0.75 / 0.9）
+  → 图扩展：从种子沿边扩 2 跳，优先 part_of > contradict > supersedes > supports
+  → 按分排序 + 贪心装包到 token 预算，超预算条目剪掉并计数
+  → 写回激活反馈：边的 last_activated_at、共激活边 weight += 0.05
+```
+
+实测检索延迟 **0.58 ms**（163 节点，无 scope）/ **0.63 ms**（带 `project:` scope）；当前库 166 节点。
+
+## 模型看到什么
+
+| 项 | 现状 |
+|---|---|
+| 每轮常驻 | ① 使用规范（静态，稳定前缀）；② **`<nexus_memory_context>` 记忆块**（动态，默认 600 token 预算，`injectMemory: false` 可关） |
+| 记忆块内容 | 项目行（条目数）+ 命中的相关记忆（含类型、摘要、置信度、命中路径、id）；预算装不下的降级为索引行并报数 |
+| 调用工具后 | `activate_context` / `nexus_query action=activate` 返回完整上下文包（默认预算 5000 token） |
+| Token 影响 | 静态规范恒定；记忆块按 `injectBudget` 封顶；工具召回由调用方按 `budget` 控制 |
+| KV Cache 影响 | 规范段不动；记忆块走 `systemPrompt.context` 且**关闭变量插值**（记忆正文可能出现 `{{ }}`），内容变化只影响其后的片段 |
+
+> 记忆块在 `session/event` 回调里异步算好并缓存，prompt 组装期只读缓存——不让检索或写库进入渲染路径。
+
+---
+
+## 数据与信任
+
+- **本地明文**：`storage/index/**.md` 不经加密，任何编辑器可读；`storage/raw/` 是只读原文层。环境里若有敏感信息，请自行评估。
+- **Git 审计**：`storage/index` 是独立 Git 仓库，每次写入一个 commit。`delete_node` 会删除工作区文件与索引行，**但历史 commit 中的原文仍在**——这是"可审计"与"可遗忘"的直接冲突，我们不假装它不存在。
+- **索引可丢弃**：`storage/nexus.db` 是缓存，可删除后用 `npm run rebuild-index` 重建；`npm run validate-index` 校验引用完整性。
+- **无遥测、无网络**：内核不联网；只有显式配置了摄入 provider 时才会读本地文件。
+
+---
+
+## 常用命令
+
+| 命令 | 作用 |
+|---|---|
+| `npm run init-storage` | 初始化存储与索引 Git 仓库 |
+| `npm run search-nodes -- "<q>" [limit] [scope]` | 四路检索，返回候选与命中理由 |
+| `npm run activate-context -- "<q>" [budget] [scope]` | 组装可注入提示词的记忆包 |
+| `npm run remember -- "<fact>" [type] [name]` | 对话式沉淀一条事实 |
+| `npm run rebuild-index` / `validate-index` | 从 Markdown 重建 / 校验索引 |
+| `npm run enqueue-ingest -- <file>` + `run-ingest-job -- <job>` | 原始文件摄入（两步） |
+| `npm run list-proposals` / `decide-proposal -- <id> <action>` | 人工裁决队列 |
+| `npm run lint-retrieval -- decay\|anchors\|events` | 衰减/锚点提议、激活流水 |
+
+MCP 客户端接入（Cursor / Claude Code / Windsurf）与 DSH 插件加载方式见 [README.md](README.md) 的对应章节；工具面默认 6 个门面工具，`NEXUS_TOOL_MODE=full` 时暴露全部 22 个。
+
+---
+
+## 当前局限
+
+按影响排序，不修饰：
+
+1. **自动注入仅首版**：记忆块已接入 `systemPrompt.context`，但检索仍走关键词 + 图扩展（无向量），且尚未按"每轮任务变化"做多轮淘汰；模型不调工具时拿到的是它自己的第一轮 query 结果。
+2. **无自动捕获**：需要人或模型显式 `remember`；历史会话也没有回填入口。
+3. **检索打分是常数**（1.0 / 0.96 / 0.78 / 0.70 乘质量因子），不是 RRF，新增第 5 路检索需要改代码而非加配置。
+4. **冲突检测器曾产生大量误报**：`storage/proposals/` 里积压了旧版检测器（commit `5ea2779`）产生的数百条 `conflict_review`，新检测器已重写但历史噪声未清理、人工裁决队列暂不可用。
+5. **无可见性界面**：只有 CLI 与 MCP 返回值，用户看不到"库里有 166 条、哪些是旧的"。
+6. **无加密、无密级、无脱敏**。
+7. **无 CI、无 LICENSE 文件**（`package.json` 为 `private`），复用前请先确认授权。
+8. **DSH 版本兼容未声明**：插件在进程内 `import` 编译产物，`npm run build` 后**必须重启宿主**才会生效（否则旧代码继续跑）。
+9. **单句事实的正文标题重复**：`remember` 用首句生成节点名，而正文又固定写成 `# 名称\n\n摘要`，于是单句事实会把自己的标题重复两遍（实测 166 个节点中 33 个如此）。它不影响检索，但白白多花 token、也让记忆文件不好看。
+
+---
+
+## 文档地图
+
+| 文档 | 内容 |
+|---|---|
+| [PRD.md](PRD.md) | 产品需求与七阶段设计（含 OKF 规范、SQLite schema、衰减策略） |
+| [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md) | 实现计划与分层 |
+| [TODO.md](TODO.md) | 已完成项与 P1/P2 待办 |
+| [README.md](README.md) | 英文版 + 客户端接入 + 插件加载（**部分数字已过期，见本文件**） |
+| [docs/学习与优化总纲.md](docs/学习与优化总纲.md) | **主线文档**：方案设计（ADR）、功能设计（F1–F9）、代码优化（含实测热点）、产品哲学 |
+| [docs/竞品深度分析-2026-11-03.md](docs/竞品深度分析-2026-11-03.md) | 四家同类系统的源码级对比、反诘与借鉴落地对照 |
+| [docs/设计借鉴-冲突与交互.md](docs/设计借鉴-冲突与交互.md) | 冲突的生命周期设计、五个可借鉴机制、四个交互界面 |
+| [docs/DSH接入方式对比.md](docs/DSH接入方式对比.md) | 四家插件的接入形态（进程/打包/工具面/注入面/采集面/UI）与我们该抄什么 |
+
+---
+
+**License：尚未声明**（仓库根目录无 `LICENSE`，`package.json` 为 `private`）——复用前请先确认授权，补上许可证之前不提供任何明示或默示许可。

@@ -1,5 +1,7 @@
 # NexusMemory
 
+> 中文版（更完整、含取舍与局限）：[README.zh-CN.md](README.zh-CN.md)
+
 NexusMemory is a local-first MCP memory server built around OKF Markdown files, SQLite topology acceleration, Git-backed audit logs, and dialogue-driven updates.
 
 ## Requirements
@@ -14,8 +16,14 @@ NexusMemory is a local-first MCP memory server built around OKF Markdown files, 
 npm install --registry=https://mirrors.cloud.tencent.com/npm/
 npm run init-storage
 npm test
-npm run dev
+# Observable result (the store starts empty, so the first call returns []):
+npm run --silent search-nodes -- "yellow light" 3
+npm run --silent remember -- "Yellow is the transition signal before red." claim
+npm run --silent activate-context -- "yellow light" 1200
 ```
+
+`npm run dev` is the stdio MCP server: it prints nothing and waits for a client,
+so it is deliberately not on the quick-start path.
 
 The server stores immutable raw inputs in `storage/raw/`, semantic OKF nodes in `storage/index/`, transient ingest analyses in `storage/ingest/`, extracted assets in `storage/assets/`, and audit proposals in `storage/proposals/`.
 
@@ -35,7 +43,7 @@ dual storage (Markdown source of truth + SQLite derived index).
 
 ```text
 MCP clients (Cursor / Claude Code / Windsurf / DSH plugin)  and  src/cli/*
-        │   6 facade tools (NEXUS_TOOL_MODE=facade) or 21 full tools
+        │   6 facade tools (NEXUS_TOOL_MODE=facade) or 22 full tools
         ▼
 src/server   facade.ts · mcp-server.ts · tools.ts     tool registration & dispatch
         ▼
@@ -203,9 +211,27 @@ At query time:
 - `search_nodes` lowers the score of low-confidence, source-less memory so
   weak/unverified claims are less likely to crowd out raw-backed knowledge.
 
-When a new knowledge node contains negation and overlaps an existing same-scope
-claim/decision/concept, `create_node`/`remember` automatically raises a
-`conflict_review` proposal for human ruling.
+### Inconsistency detection (`src/core/conflicts.ts`)
+
+The system never decides which statement is *true*; it only records what
+*relation* holds, and humans keep the final ruling (PRD §3.3.3).
+
+- **Structured slots.** Only single-valued facts are compared — `version`,
+  `ip`, `port`, `hostname` — each with an *owner* taken from the nearest
+  identifier (`macOS 15.6.1` and a project `v0.2` are different owners, so they
+  never conflict). A slot with several values on either side is skipped as
+  ambiguous, and loopback addresses are ignored.
+- **Mechanical orderings are resolved automatically.** Same owner + same slot +
+  different value + newer timestamp + not-worse provenance ⇒ a `supersedes`
+  edge is written and the older node is kept as history. Nothing is deleted.
+- **Only unorderable cases reach a human.** Same timestamp, a better-verified
+  older record, or an unconfirmed owner ⇒ a `conflict_review` proposal carrying
+  both values and their provenance. At most one proposal per existing node.
+- **Negation only counts when the wording otherwise matches.** "黄灯是…" vs
+  "黄灯不是…" is evidence; a stray 不/非/无 in unrelated prose is not.
+
+Human rulings: `keep_contradiction` (keep both, mark `contradict`),
+`supersede` (mark `supersedes`), `dismiss_conflict` (not a conflict).
 
 ## Scopes: User-Level vs Project-Level (PRD §12)
 
@@ -319,7 +345,7 @@ so memory written from one client is visible to the others immediately.
 
 To keep the model's context window small, the server registers **6 facade
 tools by default** (`NEXUS_TOOL_MODE=facade`); set `NEXUS_TOOL_MODE=full` to
-register all 21:
+register all 22:
 
 | Facade tool | `action` values |
 |---|---|
@@ -330,8 +356,8 @@ register all 21:
 | `nexus_ingest` | `enqueue` \| `get_job` \| `run_job` \| `retry` |
 | `nexus_maintain` | `rebuild` \| `validate` \| `inspect_locks` |
 
-Measured footprint: 6 tools ≈ 68% of the 21-tool definition size, and the
-model only has to pick among 6 names instead of 21. The DSH plugin honours the
+Measured footprint: 6 tools ≈ 68% of the 21-tool definition size they replaced,
+and the model only has to pick among 6 names instead of 22. The DSH plugin honours the
 same `mode` config (`facade` default, `full` to opt out).
 
 
