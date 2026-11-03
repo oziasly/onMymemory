@@ -165,8 +165,8 @@ MCP 客户端接入（Cursor / Claude Code / Windsurf）与 DSH 插件加载方�
 1. **自动捕获只有规则版**：`capture: light`（默认）只认显式记忆指令（记住/以后/约定/必须/不要…），`eager` 才额外认槽位事实；疑问句、代码块、工具回声一律丢弃。覆盖窄是有意的——宁可漏记，也不灌库。历史会话回填（F2 的后半）还没做。
 2. **自动注入是首版**：记忆块已接 `systemPrompt.context`，但检索仍是关键词 + 图扩展（无向量），同一轮内的 query 只取用户消息前 200 字。
 3. **检索打分是常数**（1.0 / 0.96 / 0.78 / 0.70 乘质量因子），不是 RRF；新增第 5 路检索要改代码而不是加配置。
-4. **冲突历史噪声未清理**：`storage/proposals/` 有 440 条 pending，几乎全部来自旧检测器（commit `5ea2779`）。新检测器（结构化槽位 + owner + 时间/来源排序）已替换它，但队列要靠 `distinct_from` 入图 + 批量调和才能清干净。
-5. **冲突能存不能讲**：`contradict` / `supersedes` 边已入图，但 `activate_context` 渲染时还没把"与谁冲突/被谁取代"写出来。
+4. **冲突队列已清理，但历史仍可追**：旧检测器（commit `5ea2779`）留下的 296 条假冲突已批量驳回（`nexus_review action=bulk_dismiss`），现在 pending 只剩 1 条合并提议。新检测器改为结构化槽位 + owner + 时间/来源排序。
+5. **冲突可见但有限**：`contradict` / `supersedes` 已能在 `activate_context` 里渲染成"⚠ Conflicts with …"一行，且人裁定"这两条不是一回事"会写入 `distinct_from` 边（删库重建后仍在）；但覆盖的只是图里已连边的节点，未连边的同主题说法仍靠槽位规则发现。
 6. **无可见性界面**：只有 CLI 与工具返回值，看不到库里 172 条记忆的全貌。
 7. **库内是明文**：注入与捕获出口会脱敏常见凭据/PII，但 `storage/index/**.md` 本身不加密、无密级；且 Git 历史让"真删除"不成立。
 8. **无 CI、无 LICENSE 文件**（`package.json` 为 `private`），复用前请先确认授权。
