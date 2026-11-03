@@ -160,6 +160,7 @@ activate_context(query, budget)
 | `nexus_review action=lint_observations` | 把攒够 3 条证据的主体提成"观察"提议（人工批准后落图） |
 | `npm run report` | 生成 `storage/report.html`：全库快照（节点/观察/待裁决/冲突/最近激活） |
 | `npm run procedure -- <id> --ok\|--fail` | 记录一次过程记忆的执行结果（`--list` 查看成功率） |
+| `npm run bench [-- --quick]` | 跑写入/召回/token 基准并对照预算（临时库，不碰真实 storage） |
 
 MCP 客户端接入（Cursor / Claude Code / Windsurf）与 DSH 插件加载方式见 [README.md](README.md) 的对应章节；工具面默认 6 个门面工具，`NEXUS_TOOL_MODE=full` 时暴露全部 22 个。
 
@@ -177,7 +178,7 @@ MCP 客户端接入（Cursor / Claude Code / Windsurf）与 DSH 插件加载方�
 6. **过程性记忆要人建**：`type: procedure` 支持步骤、前置条件与成功/失败计数，但没有"从成功会话里自动提炼流程"的能力。
 7. **可见性只是快照**：`npm run report` 生成静态 HTML，能看不能改；没有交互式面板。
 8. **库内是明文**：注入与捕获出口会脱敏常见凭据/PII，但 `storage/index/**.md` 本身不加密、无密级；且 Git 历史让"真删除"不成立。密级/加密按当前取舍**不做**。
-9. **无 CI、无 LICENSE 文件**（`package.json` 为 `private`），复用前请先确认授权。
+9. **CI 只做基础校验**：typecheck、单测、`bench:quick` 预算、`repair-index` 幂等；没有覆盖率门槛与多平台矩阵。**仍无 LICENSE 文件**（`package.json` 为 `private`），复用前请先确认授权。
 10. **DSH 版本兼容未声明**：插件在进程内 `import` 编译产物，`npm run build` 后**必须重启宿主**才会生效。
 11. **写入成本有下限**：1k 节点实测 49.8 ms/次，其中约 10 ms 是"每次写入都留一个 Git commit"（ADR-1）的固定代价；原定 30 ms 目标已按实测修正为 <60 ms 且无超线性增长。
 
@@ -193,6 +194,7 @@ MCP 客户端接入（Cursor / Claude Code / Windsurf）与 DSH 插件加载方�
 | [docs/竞品深度分析-2026-11-03.md](docs/竞品深度分析-2026-11-03.md) | 四家同类系统的源码级对比、反诘与借鉴落地对照 |
 | [docs/设计借鉴-冲突与交互.md](docs/设计借鉴-冲突与交互.md) | 冲突的生命周期设计、五个可借鉴机制、四个交互界面 |
 | [docs/DSH接入方式对比.md](docs/DSH接入方式对比.md) | 四家插件的接入形态（进程/打包/工具面/注入面/采集面/UI）与我们该抄什么 |
+| [bench/README.md](bench/README.md) | 基准口径、预算阈值与已知的成本下限 |
 
 ---
 

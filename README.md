@@ -165,6 +165,13 @@ npm run lint-retrieval -- anchors    # raise suggest_anchor proposals for co-act
 npm run lint-retrieval -- events     # list recent activation events
 ```
 
+Run the reproducible benchmarks (temporary stores, budget assertions):
+
+```bash
+npm run build && npm run bench        # write / recall / token budgets
+npm run bench -- --quick              # smaller, what CI runs
+```
+
 Repair historical damage (empty edges, unknown node types, dangling anchors); dry-run by default:
 
 ```bash
