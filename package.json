@@ -24,7 +24,9 @@
     "remember": "node --import tsx src/cli/remember.ts",
     "repair-index": "node --import tsx src/cli/repair-index.ts",
     "report": "node --import tsx src/cli/report.ts",
-    "procedure": "node --import tsx src/cli/procedure.ts"
+    "procedure": "node --import tsx src/cli/procedure.ts",
+    "bench": "node bench/run.mjs",
+    "bench:quick": "node bench/run.mjs --quick"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.13.0",
