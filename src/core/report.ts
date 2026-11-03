@@ -22,13 +22,29 @@ function esc(value: unknown): string {
     .replace(/"/g, "&quot;");
 }
 
-function table(headers: string[], rows: string[][], empty = "（空）"): string {
+type TableOptions = {
+  /** 参与搜索的纯文本（通常是名称 + id），小写。 */
+  searchable?: (rowIndex: number) => string;
+  /** 行级过滤用标签，如类型、平面。 */
+  tag?: (rowIndex: number) => string;
+  /** 是否参与全局搜索/过滤（默认参与）。 */
+  filterable?: boolean;
+};
+
+function table(headers: string[], rows: string[][], empty = "（空）", options: TableOptions = {}): string {
   if (rows.length === 0) return `<p class="empty">${empty}</p>`;
-  const head = headers.map((header) => `<th>${esc(header)}</th>`).join("");
+  const head = headers
+    .map((header, index) => `<th data-sort="${index === 0 ? "text" : "text"}">${esc(header)}</th>`)
+    .join("");
   const body = rows
-    .map((row) => `<tr>${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`)
+    .map((row, rowIndex) => {
+      const search = esc((options.searchable?.(rowIndex) ?? "").toLowerCase());
+      const tag = esc(options.tag?.(rowIndex) ?? "");
+      return `<tr data-search="${search}" data-tag="${tag}">${row.map((cell) => `<td>${cell}</td>`).join("")}</tr>`;
+    })
     .join("\n");
-  return `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+  const attrs = options.filterable === false ? "" : ' data-filterable="1"';
+  return `<table${attrs}><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
 export function buildReport(db: NexusDatabase): { html: string; counts: Record<string, number> } {
@@ -120,9 +136,21 @@ export function buildReport(db: NexusDatabase): { html: string; counts: Record<s
   th { font-weight: 600; opacity: .75; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; opacity: .8; }
   .empty { opacity: .5; font-style: italic; }
+  .toolbar { display: flex; gap: 8px; align-items: center; margin: 12px 0 16px; }
+  .toolbar input, .toolbar select { font: inherit; padding: 5px 8px; border: 1px solid #8886; border-radius: 6px; background: transparent; color: inherit; }
+  .toolbar input { flex: 1; min-width: 200px; }
+  th[data-sort] { cursor: pointer; user-select: none; }
+  th[data-sort]:hover { opacity: 1; }
+  tr.hidden { display: none; }
 </style></head><body>
 <h1>NexusMemory 面板</h1>
 <div class="sub">生成于 ${esc(nowIso())} · 只读快照（重新运行 <span class="mono">npm run report</span> 刷新）</div>
+
+<div class="toolbar">
+  <input id="q" type="search" placeholder="搜索名称 / id（实时过滤）" autocomplete="off">
+  <select id="type-filter"><option value="">全部类型</option></select>
+  <span id="filter-count" class="sub"></span>
+</div>
 
 <div class="cards">
   <div class="card"><b>${nodeTotal}</b>节点</div>
@@ -147,7 +175,7 @@ ${table(["id", "信念", "证据", "状态"], observationRows, "还没有观察�
 ${table(
   ["节点", "类型", "置信度", "更新时间"],
   recentNodes.map((row) => [
-    esc(row.name),
+    `${esc(row.name)}<div class="mono">${esc(row.id)}</div>`,
     esc(row.type),
     (() => {
       try {
@@ -159,7 +187,11 @@ ${table(
     })(),
     esc(String(row.updated_at).slice(0, 19))
   ]),
-  "还没有节点"
+  "还没有节点",
+  {
+    searchable: (index) => `${recentNodes[index]?.name ?? ""} ${recentNodes[index]?.id ?? ""}`,
+    tag: (index) => String(recentNodes[index]?.type ?? "")
+  }
 )}
 
 <h2>最近被激活的节点</h2>
@@ -184,6 +216,76 @@ ${table(["类型", "状态", "数量"], proposals.map((row) => [esc(row.type), e
 
 <h2>索引仓库最近提交</h2>
 ${recentCommits.length ? `<pre class="mono">${recentCommits.map(esc).join("\n")}</pre>` : '<p class="empty">（读不到 git 历史）</p>'}
+<script>
+(function () {
+  var query = document.getElementById("q");
+  var typeSelect = document.getElementById("type-filter");
+  var counter = document.getElementById("filter-count");
+  var tables = Array.prototype.slice.call(document.querySelectorAll("table[data-filterable]"));
+
+  // 用表格里出现过的 data-tag 填类型下拉（标签格式：type|plane）
+  var tags = {};
+  tables.forEach(function (table) {
+    Array.prototype.forEach.call(table.querySelectorAll("tbody tr"), function (row) {
+      var tag = row.getAttribute("data-tag") || "";
+      tag.split("|").forEach(function (part) { if (part) tags[part] = true; });
+    });
+  });
+  Object.keys(tags).sort().forEach(function (tag) {
+    var option = document.createElement("option");
+    option.value = tag;
+    option.textContent = tag;
+    typeSelect.appendChild(option);
+  });
+
+  function apply() {
+    var needle = (query.value || "").trim().toLowerCase();
+    var tag = typeSelect.value;
+    var shown = 0;
+    var total = 0;
+    tables.forEach(function (table) {
+      Array.prototype.forEach.call(table.querySelectorAll("tbody tr"), function (row) {
+        total += 1;
+        var haystack = row.getAttribute("data-search") || "";
+        var rowTags = row.getAttribute("data-tag") || "";
+        var hit = (!needle || haystack.indexOf(needle) !== -1) &&
+                  (!tag || rowTags.split("|").indexOf(tag) !== -1);
+        row.classList.toggle("hidden", !hit);
+        if (hit) shown += 1;
+      });
+    });
+    counter.textContent = needle || tag ? "显示 " + shown + " / " + total + " 行" : "共 " + total + " 行";
+  }
+
+  query.addEventListener("input", apply);
+  typeSelect.addEventListener("change", apply);
+
+  // 点击表头排序（数值优先，其次按文本）
+  document.querySelectorAll("table[data-filterable]").forEach(function (table) {
+    Array.prototype.forEach.call(table.querySelectorAll("th"), function (th, columnIndex) {
+      th.addEventListener("click", function () {
+        var body = table.tBodies[0];
+        var rows = Array.prototype.slice.call(body.rows);
+        var asc = th.getAttribute("data-asc") !== "true";
+        rows.sort(function (a, b) {
+          var left = a.cells[columnIndex] ? a.cells[columnIndex].textContent.trim() : "";
+          var right = b.cells[columnIndex] ? b.cells[columnIndex].textContent.trim() : "";
+          var leftNumber = parseFloat(left.replace(/[^0-9.\-]/g, ""));
+          var rightNumber = parseFloat(right.replace(/[^0-9.\-]/g, ""));
+          var result;
+          if (!isNaN(leftNumber) && !isNaN(rightNumber)) result = leftNumber - rightNumber;
+          else result = left.localeCompare(right, "zh-Hans-CN");
+          return asc ? result : -result;
+        });
+        th.setAttribute("data-asc", String(asc));
+        rows.forEach(function (row) { body.appendChild(row); });
+      });
+    });
+  });
+
+  apply();
+})();
+</script>
 </body></html>`;
 
   return { html, counts };

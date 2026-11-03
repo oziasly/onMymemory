@@ -34,6 +34,21 @@ describe("visibility report", () => {
     db.close();
   });
 
+  it("带交互控件：搜索框、类型过滤、可排序表头", () => {
+    const db = freshDb();
+    remember({ statement: "DSH 端口是 3080。", type: "claim" }, {}, db);
+    const { html } = buildReport(db);
+    expect(html).toContain('id="q"');
+    expect(html).toContain('id="type-filter"');
+    expect(html).toContain("data-filterable");
+    expect(html).toContain("data-search=");
+    expect(html).toContain("data-sort");
+    // 交互逻辑内联，离线可用（不引外部脚本）
+    expect(html).toContain("apply()");
+    expect(html).not.toContain("<script src=");
+    db.close();
+  });
+
   it("HTML 转义：节点名里的标签不会变成真实标签", () => {
     const db = freshDb();
     remember({ statement: "<script>alert(1)</script> 注入尝试。", type: "claim" }, {}, db);
