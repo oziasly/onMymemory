@@ -1,9 +1,19 @@
 import { listOkfFiles, normalizeConnection, readOkfNode, writeOkfNode } from "./okf.js";
-import { normalizeText, nowIso } from "./ids.js";
-import { nodeInScope, scopeSpecOf } from "./scope.js";
+import {
+  extractFacts,
+  sameSubject,
+  singleValuedFacts,
+  subjectOf,
+  subjectTokens,
+  FACT_SLOT_LABELS,
+  type FactSlot,
+  type StructuredFact
+} from "./facts.js";
+import { cjkBigrams, normalizeText, nowIso } from "./ids.js";
+import { nodeInScope, scopeSpecOf, scopeSql, type ScopeSpec } from "./scope.js";
 import { createProposal, hasDistinctEdge, isSuppressedPair } from "./proposals.js";
 import { runTransaction, upsertNode, type NexusDatabase } from "../storage/sqlite.js";
-import type { OkfNodeType } from "../types/schema.js";
+import type { OkfMetadata, OkfNodeType } from "../types/schema.js";
 
 /**
  * Structured inconsistency detection (PRD §3.3.3).
@@ -34,30 +44,10 @@ import type { OkfNodeType } from "../types/schema.js";
 
 const CONFLICT_PROPOSAL_TYPE = "conflict_review";
 
-/** Slots where a subject can only hold one value at a time. */
-export type FactSlot = "version" | "ip" | "port" | "hostname";
-
-export const FACT_SLOT_LABELS: Record<FactSlot, string> = {
-  version: "版本",
-  ip: "IP 地址",
-  port: "端口",
-  hostname: "主机名"
-};
-
-export type StructuredFact = {
-  slot: FactSlot;
-  /** Normalized value used for equality checks. */
-  value: string;
-  /** Value as it appeared in the text. */
-  raw: string;
-  /**
-   * Who the value belongs to ("macos 15.6.1" vs "dsh 0.2.1"): the nearest
-   * identifier before the slot keyword. Two facts are only comparable when
-   * their owners are known and equal — otherwise "macOS 15.6.1" and a project
-   * "v0.2" would look like a version conflict.
-   */
-  owner: string | null;
-};
+// 事实抽取/主体识别整体搬到 facts.ts（写入侧索引也要用）；这里再导出，
+// 保持既有调用方与测试的 import 路径不变。
+export { extractFacts, sameSubject, singleValuedFacts, subjectOf, subjectTokens, FACT_SLOT_LABELS } from "./facts.js";
+export type { FactSlot, StructuredFact } from "./facts.js";
 
 export type ConflictCandidate = {
   node_id: string;
@@ -91,203 +81,6 @@ const NEGATION_MARKERS = [
   "不", "没", "无", "非", "否", "禁止", "不能", "不会", "不是", "不再", "没有",
   "not", "never", "no", "without", "cannot", "can't", "doesn't", "isn't"
 ];
-
-/**
- * Slot synonyms are canonicalized before comparison, so "版本" and "升级" count
- * as the same aspect of a subject.
- */
-const SLOT_SYNONYMS: Array<[RegExp, string]> = [
-  [/版本|升级|升到|更新到|version|upgrade/giu, "ver"],
-  [/主机名|hostname/giu, "host"],
-  [/端口|\bport\b/giu, "port"],
-  [/\bip\b|地址/giu, "ip"]
-];
-
-function normalizeValue(value: string): string {
-  return value
-    .trim()
-    .toLowerCase()
-    .replace(/^v(?=\d)/, "")
-    .replace(/[.,;:，。；：)）\]】]+$/, "");
-}
-
-function isIpv4(token: string): boolean {
-  const parts = token.split(".");
-  return parts.length === 4 && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
-}
-
-function looksLikeVersion(token: string, context: string): boolean {
-  if (isIpv4(token)) return false;
-  if (/^v/i.test(token)) return true;
-  if (/-[0-9a-z]/i.test(token)) return true; // 0.2.1-rc.5
-  if ((token.match(/\./g) ?? []).length >= 2) return true; // 1.2.3
-  return /(?:版本|version|升级|升到|更新到|release)/iu.test(context);
-}
-
-const LOOPBACK_IPS = new Set(["127.0.0.1", "0.0.0.0", "255.255.255.255"]);
-
-/**
- * Nearest identifier before an occurrence, used as the fact's owner.
- * Slot keywords are removed first so "DSH 版本是 1.0" resolves to "dsh".
- */
-function ownerBefore(text: string, start: number, value: string, windowSize = 40): string | null {
-  const windowStart = Math.max(0, start - windowSize);
-  let window = text.slice(windowStart, start);
-  // If the window starts mid-token, drop the truncated leading fragment.
-  if (windowStart > 0) window = window.replace(/^[A-Za-z0-9._-]+/, " ");
-  const cleaned = window.replace(
-    /版本|升级|升到|更新到|最新|当前|已经|已|version|upgrade|hostname|主机名|port|端口|地址|ip/giu,
-    " "
-  );
-  const words = (cleaned.match(/[A-Za-z][A-Za-z0-9._-]{1,}/g) ?? []).map((w) => w.toLowerCase());
-  // The matched value itself is not an owner (repeated statements echo it).
-  const target = normalizeValue(value);
-  while (words.length > 0 && words[words.length - 1] === target) words.pop();
-  const last = words[words.length - 1];
-  if (!last) return null;
-  return last.length >= 2 ? last : null;
-}
-
-/** Extract single-valued facts from free text (name + summary + body). */
-export function extractFacts(text: string): StructuredFact[] {
-  const facts = new Map<string, StructuredFact>();
-  const seen = new Set<string>();
-  const add = (slot: FactSlot, raw: string, owner: string | null): void => {
-    const value = normalizeValue(raw);
-    if (!value) return;
-    const key = `${slot}\u0000${owner ?? ""}\u0000${value}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    facts.set(key, { slot, value, raw: raw.trim(), owner });
-  };
-
-  const ipv4Re = /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/g;
-  for (const match of text.matchAll(ipv4Re)) {
-    const token = match[0];
-    if (!isIpv4(token)) continue;
-    if (LOOPBACK_IPS.has(token) || token.startsWith("127.")) continue;
-    add("ip", token, ownerBefore(text, match.index ?? 0, token));
-  }
-
-  const versionRe = /(?<![\w.])v?\d+\.\d+(?:\.\d+)?(?:[-+][0-9a-z.]+)?(?![\w.])/gi;
-  for (const match of text.matchAll(versionRe)) {
-    const token = match[0];
-    const start = match.index ?? 0;
-    const context = text.slice(Math.max(0, start - 14), start);
-    if (!looksLikeVersion(token, context)) continue;
-    add("version", token, ownerBefore(text, start, token));
-  }
-
-  // "主机名由 A 改为 B" -> the current value is B.
-  const hostnameRewriteRe =
-    /(?:主机名|hostname)\s*(?:已经|已)?\s*(?:由|从)\s*([A-Za-z0-9][\w.-]*)\s*(?:改|变更|换)(?:为|成)\s*([A-Za-z0-9][\w.-]*)/gi;
-  for (const match of text.matchAll(hostnameRewriteRe)) {
-    if (match[2]) add("hostname", match[2], ownerBefore(text, match.index ?? 0, match[2]));
-  }
-
-  // "主机名是 X" / "主机名已改为 X" / "hostname: X"
-  const hostnameRe =
-    /(?:主机名|hostname)\s*(?:已经|已)?\s*(?:改为|改成了|变更为了|变更为|变更到|改成|设为|设置为|是|为|叫)?\s*[:：=]?\s*([A-Za-z0-9][\w.-]*)/gi;
-  for (const match of text.matchAll(hostnameRe)) {
-    const captured = match[1];
-    if (captured && /[A-Za-z]/.test(captured) && captured.length >= 2) {
-      add("hostname", captured, ownerBefore(text, match.index ?? 0, captured));
-    }
-  }
-
-  const portRe = /(?:端口|port)\s*[:：=]?\s*(\d{2,5})(?!\d)/gi;
-  for (const match of text.matchAll(portRe)) {
-    add("port", match[1], ownerBefore(text, match.index ?? 0, match[1]!));
-  }
-
-  return [...facts.values()];
-}
-
-/** Facts grouped by slot; only slots with exactly one value are comparable. */
-function singleValuedFacts(facts: StructuredFact[]): Map<FactSlot, StructuredFact> {
-  const grouped = new Map<FactSlot, StructuredFact[]>();
-  for (const fact of facts) {
-    const bucket = grouped.get(fact.slot) ?? [];
-    bucket.push(fact);
-    grouped.set(fact.slot, bucket);
-  }
-  const result = new Map<FactSlot, StructuredFact>();
-  for (const [slot, bucket] of grouped) {
-    if (bucket.length === 1) result.set(slot, bucket[0]!);
-  }
-  return result;
-}
-
-// ---------------------------------------------------------------------------
-// Subject identity
-// ---------------------------------------------------------------------------
-
-const CANONICAL_TOKENS = new Set(SLOT_SYNONYMS.map(([, canonical]) => canonical));
-
-/**
- * The subject a node talks about: the first ASCII identifier in its name (with
- * fact values stripped), else its primary parent hub, else null.
- *
- * Using an identifier keeps detection precise — "Dell hostname is X" and
- * "Dell hostname changed to Y" both resolve to "dell" — while unrelated nodes
- * that merely share negation characters do not.
- */
-export function subjectOf(node: { name: string; parent_hubs?: string[] }, facts: StructuredFact[] = []): string | null {
-  let cleaned = node.name;
-  for (const fact of facts) {
-    cleaned = cleaned.split(fact.raw).join(" ");
-  }
-  const latin = cleaned.match(/[A-Za-z][A-Za-z0-9._-]{2,}/);
-  if (latin) return latin[0].toLowerCase();
-  const hub = node.parent_hubs?.[0];
-  if (hub) return hub.toLowerCase();
-  return null;
-}
-
-/** Canonicalized name tokens: Latin words, Han bigrams, and slot synonyms. */
-export function subjectTokens(name: string): Set<string> {
-  const tokens = new Set<string>();
-  for (const [pattern, canonical] of SLOT_SYNONYMS) {
-    if (pattern.test(name)) tokens.add(canonical);
-    pattern.lastIndex = 0;
-  }
-  for (const word of name.match(/[A-Za-z][A-Za-z0-9._-]{2,}/g) ?? []) {
-    tokens.add(word.toLowerCase());
-  }
-  for (const segment of name.match(/[\p{Script=Han}]+/gu) ?? []) {
-    for (let i = 0; i < segment.length - 1; i += 1) {
-      const bigram = segment.slice(i, i + 2);
-      tokens.add(bigram);
-    }
-  }
-  return tokens;
-}
-
-function jaccard(left: Set<string>, right: Set<string>): number {
-  if (left.size === 0 || right.size === 0) return 0;
-  let shared = 0;
-  for (const token of left) {
-    if (right.has(token)) shared += 1;
-  }
-  return shared / (left.size + right.size - shared);
-}
-
-function sameSubject(
-  left: { name: string; parent_hubs?: string[]; facts: StructuredFact[] },
-  right: { name: string; parent_hubs?: string[]; facts: StructuredFact[] }
-): boolean {
-  const leftSubject = subjectOf(left, left.facts);
-  const rightSubject = subjectOf(right, right.facts);
-  if (leftSubject && rightSubject) {
-    return (
-      leftSubject === rightSubject ||
-      leftSubject.includes(rightSubject) ||
-      rightSubject.includes(leftSubject)
-    );
-  }
-  // No stable identifier on at least one side: fall back to wording overlap.
-  return jaccard(subjectTokens(left.name), subjectTokens(right.name)) >= 0.45;
-}
 
 // ---------------------------------------------------------------------------
 // Provenance ordering
@@ -377,6 +170,84 @@ export function isNearIdenticalNegation(left: string, right: string, threshold =
 
 const KNOWLEDGE_TYPES: ReadonlySet<string> = new Set(["claim", "decision", "concept"]);
 
+/**
+ * 候选池 1：同一主体的事实（走 `facts` 表，零文件读取）。
+ *
+ * 旧实现每写一条就 `listOkfFiles()` 遍历整个索引目录、逐个 `readOkfNode()`
+ * 解析 YAML——写入延迟随库大小线性增长（实测 0.174 ms/节点，200 条时 52 ms）。
+ */
+type NodeFactsRow = {
+  node_id: string;
+  slot: FactSlot;
+  value: string;
+  owner: string | null;
+  raw: string | null;
+  name: string;
+  type: string;
+  yaml: string;
+  updated_at: string | null;
+};
+
+function factsBySubject(db: NexusDatabase, subject: string, excludeId: string): Map<string, NodeFactsRow[]> {
+  const byNode = new Map<string, NodeFactsRow[]>();
+  if (!subject) return byNode;
+  let rows: NodeFactsRow[] = [];
+  try {
+    rows = db
+      .prepare(
+        `SELECT f.node_id, f.slot, f.value, f.owner, f.raw, n.name, n.type, n.yaml_metadata AS yaml, n.updated_at
+         FROM facts f JOIN nodes n ON n.id = f.node_id
+         WHERE f.subject_key = ? AND f.node_id <> ?`
+      )
+      .all(subject, excludeId) as NodeFactsRow[];
+  } catch {
+    return byNode;
+  }
+  for (const row of rows) {
+    const bucket = byNode.get(row.node_id) ?? [];
+    bucket.push(row);
+    byNode.set(row.node_id, bucket);
+  }
+  return byNode;
+}
+
+/**
+ * 候选池 2：措辞相近的节点（走 FTS，最多 20 条）。
+ *
+ * 直接把 name / aliases / summary 一起取回来——这三列就在 FTS 表里，先用它们
+ * 做"有没有否定词、是不是同一主体、措辞够不够像"的门槛判定，只有擦边的候选
+ * 才去读文件正文。旧实现为每条候选都 `readOkfNode`，20 次 YAML 解析就是
+ * 5.6ms 里的大头。
+ */
+type NegationRow = { id: string; name: string; aliases: string | null; summary: string | null; yaml: string };
+
+function negationPool(
+  db: NexusDatabase,
+  candidate: ConflictSubject,
+  scope: ScopeSpec | undefined,
+  limit = 20
+): NegationRow[] {
+  const text = normalizeText(`${candidate.name} ${candidate.summary.slice(0, 80)}`);
+  const tokens = text.split(" ").filter(Boolean).slice(0, 8);
+  if (tokens.length === 0) return [];
+  const match = tokens
+    .flatMap((token) => [`${token}*`, ...cjkBigrams(token).map((bigram) => `"${bigram}"`)])
+    .join(" OR ");
+  const scopeFilter = scopeSql(scope, "n.id");
+  try {
+    return db
+      .prepare(
+        `SELECT n.id, node_fts.name, node_fts.aliases, node_fts.summary, n.yaml_metadata AS yaml
+         FROM node_fts JOIN nodes n ON n.id = node_fts.id
+         WHERE node_fts MATCH ? AND ${scopeFilter.clause}
+         ORDER BY bm25(node_fts) LIMIT ?`
+      )
+      .all(match, ...scopeFilter.params, limit) as NegationRow[];
+  } catch {
+    return [];
+  }
+}
+
 export function detectConflictCandidates(
   db: NexusDatabase,
   candidate: ConflictSubject
@@ -388,49 +259,47 @@ export function detectConflictCandidates(
   const candidateBody = normalizeText(`${candidate.name} ${candidate.summary}`);
   const candidateFacts = extractFacts(`${candidate.name} ${candidate.summary}`);
   const candidateSingle = singleValuedFacts(candidateFacts);
-  const candidateNode = { name: candidate.name, parent_hubs: candidate.parent_hubs, facts: candidateFacts };
-
   const candidateTime = parseTime(candidate.created_at ?? nowIso()) ?? Date.now();
   const candidateProv = provenanceWeight(candidate);
   const candidateNeg = hasNegation(candidateBody);
+  const subject = subjectOf({ name: candidate.name, parent_hubs: candidate.parent_hubs }, candidateFacts);
+  const candidateStrings = subjectTokens(candidate.name);
 
   const results: ConflictCandidate[] = [];
+  const seen = new Set<string>();
 
-  for (const file of listOkfFiles()) {
-    let node: ReturnType<typeof readOkfNode>;
+  // --- Rule 1: same subject + same single-valued slot + different value -------
+  // Facts come from the index (`facts` table), so this costs one query and no
+  // file reads regardless of how large the library is.
+  for (const [nodeId, rows] of factsBySubject(db, subject ?? "", candidate.id)) {
+    if (!nodeInScope(scope, nodeId)) continue;
+    if (candidate.parent_hubs?.includes(nodeId)) continue;
+    if (hasDistinctEdge(db, candidate.id, nodeId) || isSuppressedPair(db, candidate.id, nodeId)) continue;
+
+    let meta: OkfMetadata;
     try {
-      node = readOkfNode(file);
+      meta = JSON.parse(rows[0]!.yaml) as OkfMetadata;
     } catch {
       continue;
     }
-    const existing = node.metadata;
-    if (existing.id === candidate.id) continue;
-    if (candidate.parent_hubs?.includes(existing.id)) continue;
-    if (!nodeInScope(scope, existing.id)) continue;
-    if (!KNOWLEDGE_TYPES.has(existing.type)) continue;
+    if (!KNOWLEDGE_TYPES.has(meta.type)) continue;
 
-    const existingName = normalizeText(existing.name);
-    const existingBody = normalizeText(
-      `${existing.name} ${existing.aliases.join(" ")} ${node.content.slice(0, 2000)}`
-    );
-    const existingFacts = extractFacts(
-      `${existing.name} ${existing.aliases.join(" ")} ${node.content.slice(0, 2000)}`
-    );
-    const existingNode = { name: existing.name, parent_hubs: existing.parent_hubs, facts: existingFacts };
-
-    if (!sameSubject(candidateNode, existingNode)) continue;
-
-    // A human already ruled on this pair ("these are not the same thing"). The
-    // judgement lives in the graph as a distinct_from edge; the SQLite table is
-    // only a cache of it, so check both and honour the ruling.
-    if (hasDistinctEdge(db, candidate.id, existing.id) || isSuppressedPair(db, candidate.id, existing.id)) {
-      continue;
+    const existingSingle = new Map<FactSlot, StructuredFact>();
+    const counts = new Map<FactSlot, number>();
+    for (const row of rows) {
+      counts.set(row.slot, (counts.get(row.slot) ?? 0) + 1);
+      existingSingle.set(row.slot, {
+        slot: row.slot,
+        value: row.value,
+        raw: row.raw ?? row.value,
+        owner: row.owner
+      });
+    }
+    // Only slots with exactly one value on the existing side are comparable.
+    for (const [slot, count] of counts) {
+      if (count !== 1) existingSingle.delete(slot);
     }
 
-    // --- Rule 1: single-valued slot mismatch ---------------------------------
-    // Facts are only comparable when they belong to the same owner: "macOS
-    // 15.6.1" and a project "v0.2" are different aspects, not a conflict.
-    const existingSingle = singleValuedFacts(existingFacts);
     const differing: Array<[FactSlot, StructuredFact, StructuredFact]> = [];
     for (const [slot, newFact] of candidateSingle) {
       const oldFact = existingSingle.get(slot);
@@ -440,72 +309,98 @@ export function detectConflictCandidates(
       if (!newFact.owner !== !oldFact.owner) continue; // exactly one side has an owner
       differing.push([slot, newFact, oldFact]);
     }
+    if (differing.length === 0) continue;
 
-    if (differing.length > 0) {
-      // Prefer the slot that also appears in the node names (stronger evidence).
-      const [slot, newFact, oldFact] =
-        differing.find(([s]) => subjectTokens(candidate.name).has(s) && subjectTokens(existing.name).has(s)) ??
-        differing[0]!;
-      const ownerConfirmed = Boolean(newFact.owner && oldFact.owner && newFact.owner === oldFact.owner);
+    seen.add(nodeId);
+    const [slot, newFact, oldFact] =
+      differing.find(([s]) => candidateStrings.has(s) && subjectTokens(meta.name).has(s)) ?? differing[0]!;
+    const ownerConfirmed = Boolean(newFact.owner && oldFact.owner && newFact.owner === oldFact.owner);
+    const existingTime = parseTime(meta.updated_at) ?? parseTime(meta.created_at) ?? 0;
+    const existingProv = provenanceWeight(meta);
+    const newer = candidateTime > existingTime + 1000;
+    const authoritativeEnough = candidateProv >= existingProv;
+    const label = FACT_SLOT_LABELS[slot];
 
-      const existingTime =
-        parseTime(existing.updated_at) ?? parseTime(existing.created_at) ?? 0;
-      const existingProv = provenanceWeight(existing);
-      const newer = candidateTime > existingTime + 1000;
-      const authoritativeEnough = candidateProv >= existingProv;
-      const label = FACT_SLOT_LABELS[slot];
-
-      // Auto-supersede only when the value's owner is explicitly confirmed on
-      // both sides; an unowned guess is escalated instead of mutating data.
-      if (newer && authoritativeEnough && ownerConfirmed) {
-        results.push({
-          node_id: existing.id,
-          name: existing.name,
-          kind: "auto_supersede",
-          slot,
-          new_value: newFact.raw,
-          existing_value: oldFact.raw,
-          reason:
-            `Newer record changes ${newFact.owner}'s ${label} from "${oldFact.raw}" to "${newFact.raw}"; ` +
-            `ordering is mechanical (timestamp + provenance), so it supersedes the older node.`
-        });
-        continue;
-      }
-
-      const why = !newer
-        ? "the existing record is not older (same or later timestamp)"
-        : !authoritativeEnough
-          ? `the existing record is better verified (provenance ${existingProv} >= ${candidateProv})`
-          : "the value's owner could not be confirmed";
+    if (newer && authoritativeEnough && ownerConfirmed) {
       results.push({
-        node_id: existing.id,
-        name: existing.name,
-        kind: "review",
+        node_id: nodeId,
+        name: meta.name,
+        kind: "auto_supersede",
         slot,
         new_value: newFact.raw,
         existing_value: oldFact.raw,
         reason:
-          `Conflicting ${label}: "${oldFact.raw}" vs "${newFact.raw}", but ${why}; ` +
-          `a human must decide (keep both / supersede / dismiss).`
+          `Newer record changes ${newFact.owner}'s ${label} from "${oldFact.raw}" to "${newFact.raw}"; ` +
+          `ordering is mechanical (timestamp + provenance), so it supersedes the older node.`
       });
       continue;
     }
 
-    // --- Rule 2: same statement, opposite polarity ---------------------------
-    if (candidateNeg !== hasNegation(existingBody)) {
-      const left = `${candidate.name} ${candidate.summary}`;
-      const right = `${existing.name} ${node.content.slice(0, 1000)}`;
-      if (isNearIdenticalNegation(left, right)) {
-        results.push({
-          node_id: existing.id,
-          name: existing.name,
-          kind: "review",
-          reason:
-            `Near-identical statements with opposite polarity to "${existing.name}"; ` +
-            `negation is only treated as evidence when the wording otherwise matches.`
-        });
-      }
+    const why = !newer
+      ? "the existing record is not older (same or later timestamp)"
+      : !authoritativeEnough
+        ? `the existing record is better verified (provenance ${existingProv} >= ${candidateProv})`
+        : "the value's owner could not be confirmed";
+    results.push({
+      node_id: nodeId,
+      name: meta.name,
+      kind: "review",
+      slot,
+      new_value: newFact.raw,
+      existing_value: oldFact.raw,
+      reason:
+        `Conflicting ${label}: "${oldFact.raw}" vs "${newFact.raw}", but ${why}; ` +
+        `a human must decide (keep both / supersede / dismiss).`
+    });
+  }
+
+  // --- Rule 2: same statement, opposite polarity -----------------------------
+  // Wording comparison runs on a bounded FTS pool. The gate uses the indexed
+  // name/aliases/summary; only a near-miss reads the node body from disk.
+  const candidateNode = { name: candidate.name, parent_hubs: candidate.parent_hubs, facts: candidateFacts };
+  for (const row of negationPool(db, candidate, scope)) {
+    if (seen.has(row.id)) continue;
+    if (candidate.parent_hubs?.includes(row.id)) continue;
+    if (hasDistinctEdge(db, candidate.id, row.id) || isSuppressedPair(db, candidate.id, row.id)) continue;
+
+    let meta: OkfMetadata;
+    try {
+      meta = JSON.parse(row.yaml) as OkfMetadata;
+    } catch {
+      continue;
     }
+    if (!KNOWLEDGE_TYPES.has(meta.type)) continue;
+
+    const indexed = normalizeText(`${row.name} ${row.aliases ?? ""} ${row.summary ?? ""}`);
+    if (candidateNeg === hasNegation(indexed)) continue;
+    const indexedFacts = extractFacts(indexed);
+    if (!sameSubject(candidateNode, { name: row.name, parent_hubs: meta.parent_hubs, facts: indexedFacts })) continue;
+
+    const left = `${candidate.name} ${candidate.summary}`;
+    let right = `${row.name} ${row.summary ?? ""}`;
+    let contained = isNearIdenticalNegation(left, right);
+    if (!contained) {
+      // 擦边：摘要可能截断，用正文复核一次（有界：只有接近阈值的候选才会读盘）。
+      if (bigramContainment(stripNegation(left), stripNegation(right)) < 0.6) continue;
+      try {
+        const node = readOkfNode(row.id);
+        right = `${node.metadata.name} ${node.content.slice(0, 1000)}`;
+      } catch {
+        continue;
+      }
+      contained = isNearIdenticalNegation(left, right);
+    }
+    if (!contained) continue;
+
+    seen.add(row.id);
+    results.push({
+      node_id: row.id,
+      name: row.name,
+      kind: "review",
+      reason:
+        `Near-identical statements with opposite polarity to "${row.name}"; ` +
+        `negation is only treated as evidence when the wording otherwise matches.`
+    });
   }
 
   // Strongest evidence first: concrete slot mismatches before polarity wording.

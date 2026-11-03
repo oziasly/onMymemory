@@ -3,6 +3,7 @@ import { ensureStorageDirs } from "../config.js";
 import { markdownSummary } from "../core/okf.js";
 import { cjkBigrams, normalizeText } from "../core/ids.js";
 import type { OkfConnection, OkfMetadata, OkfNode, Proposal } from "../types/schema.js";
+import { extractFacts, subjectOf } from "../core/facts.js";
 
 export type NexusDatabase = Database;
 
@@ -139,6 +140,17 @@ CREATE TABLE IF NOT EXISTS suppressed_pairs (
     PRIMARY KEY (left_node, right_node)
 );
 
+CREATE TABLE IF NOT EXISTS facts (
+  node_id TEXT NOT NULL,
+  subject_key TEXT NOT NULL,
+  slot TEXT NOT NULL,
+  value TEXT NOT NULL,
+  owner TEXT,
+  raw TEXT,
+  PRIMARY KEY (node_id, slot, value)
+);
+CREATE INDEX IF NOT EXISTS idx_facts_subject ON facts(subject_key, slot);
+
 CREATE INDEX IF NOT EXISTS idx_nodes_name ON nodes(name);
 CREATE INDEX IF NOT EXISTS idx_nodes_type ON nodes(type);
 CREATE INDEX IF NOT EXISTS idx_edges_source ON edges(source);
@@ -177,6 +189,7 @@ export function clearIndexTables(db: NexusDatabase): void {
 DELETE FROM node_fts;
 DELETE FROM aliases;
 DELETE FROM edges;
+DELETE FROM facts;
 DELETE FROM nodes;
 `);
 }
@@ -276,7 +289,26 @@ ON CONFLICT(id) DO UPDATE SET
   );
   replaceAliases(db, metadata);
   insertFts(db, metadata, node.content);
+  replaceNodeFacts(db, metadata, node.content);
   replaceNodeEdges(db, metadata);
+}
+
+/**
+ * 把节点里的单值事实落进 `facts` 表，供冲突检测按主体直接查。
+ *
+ * 抽取口径必须与检测侧一致（name + aliases + 正文前 2000 字），否则两边会看到
+ * 不同的事实集。`subject_key` 为空串表示"没有可识别主体"，这类节点仍能被
+ * 否定措辞规则（FTS 候选池）找到。
+ */
+function replaceNodeFacts(db: NexusDatabase, metadata: OkfMetadata, content: string): void {
+  db.prepare("DELETE FROM facts WHERE node_id = ?").run(metadata.id);
+  const facts = extractFacts(`${metadata.name} ${metadata.aliases.join(" ")} ${content.slice(0, 2000)}`);
+  if (facts.length === 0) return;
+  const subject = subjectOf({ name: metadata.name, parent_hubs: metadata.parent_hubs }, facts) ?? "";
+  const insert = db.prepare("INSERT OR REPLACE INTO facts (node_id, subject_key, slot, value, owner, raw) VALUES (?, ?, ?, ?, ?, ?)");
+  for (const fact of facts) {
+    insert.run(metadata.id, subject, fact.slot, fact.value, fact.owner, fact.raw);
+  }
 }
 
 /** Delete a node and everything that references it in SQLite: edges, aliases,
@@ -289,6 +321,7 @@ export function deleteNodeFromDb(
   const removedEdges = db.prepare("DELETE FROM edges WHERE source = ? OR target = ?").run(id, id).changes;
   const removedAliases = db.prepare("DELETE FROM aliases WHERE node_id = ?").run(id).changes;
   db.prepare("DELETE FROM node_fts WHERE id = ?").run(id);
+  db.prepare("DELETE FROM facts WHERE node_id = ?").run(id);
   const removedAssets = db.prepare("DELETE FROM assets WHERE okf_node_id = ?").run(id).changes;
   const removedNodes = db.prepare("DELETE FROM nodes WHERE id = ?").run(id).changes;
   return { removed_edges: removedEdges, removed_aliases: removedAliases, removed_assets: removedAssets, removed_nodes: removedNodes };
