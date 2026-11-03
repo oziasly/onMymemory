@@ -21,3 +21,4 @@ storage/raw/*
 
 # macOS AppleDouble 元数据
 ._*
+storage/screenshot-*.png
