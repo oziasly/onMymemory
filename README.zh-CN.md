@@ -158,6 +158,8 @@ activate_context(query, budget)
 | `npm run lint-retrieval -- decay\|anchors\|events` | 衰减/锚点提议、激活流水 |
 | `npm run repair-index [-- --apply]` | 修复历史坏数据（空边、未知类型、悬空锚点），默认干跑 |
 | `nexus_review action=lint_observations` | 把攒够 3 条证据的主体提成"观察"提议（人工批准后落图） |
+| `npm run report` | 生成 `storage/report.html`：全库快照（节点/观察/待裁决/冲突/最近激活） |
+| `npm run procedure -- <id> --ok\|--fail` | 记录一次过程记忆的执行结果（`--list` 查看成功率） |
 
 MCP 客户端接入（Cursor / Claude Code / Windsurf）与 DSH 插件加载方式见 [README.md](README.md) 的对应章节；工具面默认 6 个门面工具，`NEXUS_TOOL_MODE=full` 时暴露全部 22 个。
 
@@ -167,17 +169,17 @@ MCP 客户端接入（Cursor / Claude Code / Windsurf）与 DSH 插件加载方�
 
 按影响排序，不修饰：
 
-1. **自动捕获只有规则版**：`capture: light`（默认）只认显式记忆指令（记住/以后/约定/必须/不要…），`eager` 才额外认槽位事实；疑问句、代码块、工具回声一律丢弃。覆盖窄是有意的——宁可漏记，也不灌库。历史会话回填（F2 的后半）还没做。
+1. **自动捕获只有规则版**：`capture: light`（默认）只认显式记忆指令（记住/以后/约定/必须/不要…），`eager` 才额外认槽位事实；疑问句、代码块、工具回声一律丢弃。覆盖窄是有意的——宁可漏记，也不灌库。历史会话回填还没做。
 2. **自动注入是首版**：记忆块已接 `systemPrompt.context`，但检索仍是关键词 + 图扩展（无向量），同一轮内的 query 只取用户消息前 200 字。
-3. **没有向量轨**：检索已是 RRF 融合（多路命中互相加强，`per_path` 可审计），但只有关键词 + 图扩展；同义改写（例如「作用域」↔「scope」）仍可能漏召。
-4. **冲突队列已清理，但历史仍可追**：旧检测器（commit `5ea2779`）留下的 296 条假冲突已批量驳回（`nexus_review action=bulk_dismiss`），现在 pending 只剩 1 条合并提议。新检测器改为结构化槽位 + owner + 时间/来源排序。
-5. **冲突可见但有限**：`contradict` / `supersedes` 已能在 `activate_context` 里渲染成"⚠ Conflicts with …"一行，且人裁定"这两条不是一回事"会写入 `distinct_from` 边（删库重建后仍在）；但覆盖的只是图里已连边的节点，未连边的同主题说法仍靠槽位规则发现。
-6. **观察层只有规则版**：`observation` 用"摘取最新断言 + supports 证据链"的方式固化，不做 LLM 归纳，也没有 `refute`（否定既有信念）的动作。
-7. **无可见性界面**：只有 CLI 与工具返回值，看不到库里 172 条记忆的全貌。
-7. **库内是明文**：注入与捕获出口会脱敏常见凭据/PII，但 `storage/index/**.md` 本身不加密、无密级；且 Git 历史让"真删除"不成立。
-8. **无 CI、无 LICENSE 文件**（`package.json` 为 `private`），复用前请先确认授权。
-9. **DSH 版本兼容未声明**：插件在进程内 `import` 编译产物，`npm run build` 后**必须重启宿主**才会生效。
-10. **写路径已去掉全库扫描，但仍非完全恒定**：槽位事实落 `facts` 表后，检测只查同主体的行 + 一个有界的 FTS 候选池（实测 0.174 → 0.039 ms/节点，200 节点 52.4 → 24.4 ms）。剩余线性成分来自相似度循环与 FTS，1k 节点外推约 55 ms。
+3. **没有向量轨**：检索已是 RRF 融合（多路命中互相加强，`per_path` 可审计），但同义改写（例如「作用域」↔「scope」）仍可能漏召。
+4. **冲突可见但覆盖有限**：`contradict`/`supersedes` 能在召回里渲染成一行，人裁定"这两条不是一回事"会写入 `distinct_from` 边（删库重建后仍在）；但只有图里已连边的节点会被讲到，未连边的同主题说法仍靠槽位规则发现。
+5. **观察层是摘取式的**：`observation` 取"该主体下最新的一条断言"作为信念文本，不做 LLM 归纳；`refute` 只能由人发起，没有自动否定。
+6. **过程性记忆要人建**：`type: procedure` 支持步骤、前置条件与成功/失败计数，但没有"从成功会话里自动提炼流程"的能力。
+7. **可见性只是快照**：`npm run report` 生成静态 HTML，能看不能改；没有交互式面板。
+8. **库内是明文**：注入与捕获出口会脱敏常见凭据/PII，但 `storage/index/**.md` 本身不加密、无密级；且 Git 历史让"真删除"不成立。密级/加密按当前取舍**不做**。
+9. **无 CI、无 LICENSE 文件**（`package.json` 为 `private`），复用前请先确认授权。
+10. **DSH 版本兼容未声明**：插件在进程内 `import` 编译产物，`npm run build` 后**必须重启宿主**才会生效。
+11. **写入成本有下限**：1k 节点实测 49.8 ms/次，其中约 10 ms 是"每次写入都留一个 Git commit"（ADR-1）的固定代价；原定 30 ms 目标已按实测修正为 <60 ms 且无超线性增长。
 
 ## 文档地图
 
