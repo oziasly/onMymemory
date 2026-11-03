@@ -60,10 +60,14 @@ function normalizeConfig(raw) {
   if (!Number.isFinite(toolTimeoutMs) || toolTimeoutMs <= 0) {
     throw new Error(`[nexusmemory] toolTimeoutMs must be positive, got ${JSON.stringify(config.toolTimeoutMs)}`);
   }
+  const projectMap = config.projectMap && typeof config.projectMap === "object" ? config.projectMap : undefined;
   return {
     storageRoot: config.storageRoot ? String(config.storageRoot) : undefined,
     mode,
     project: config.project ? String(config.project) : undefined,
+    // 默认跟随会话工作区（cwd → 项目 id），显式 project 优先。
+    projectFromWorkspace: config.projectFromWorkspace !== false,
+    projectMap,
     toolTimeoutMs,
     injectMemory: config.injectMemory !== false,
     injectBudget,
@@ -220,7 +224,37 @@ async function applyPlugin(ctx, rawConfig) {
   if (config.injectMemory) {
     const { buildMemoryBlock } = await import("../dist/src/core/injection.js");
     const { openDatabase } = await import("../dist/src/storage/sqlite.js");
-    const scope = config.project ? `project:${config.project}` : undefined;
+    const { deriveProjectId } = await import("../dist/src/core/workspace.js");
+
+    /**
+     * 解析本会话的项目作用域：
+     * 1. 显式 `project` 配置优先（部署级固定）；
+     * 2. 否则从 `session.header.cwd` 推导，且**只在项目平面已存在时**采用，
+     *    避免把目录名当成新项目、劈出平行平面；
+     * 3. 都不成立则不限定作用域，捕获落 user/。
+     */
+    const resolveScope = (session, db) => {
+      if (config.project) return { scope: `project:${config.project}`, projectId: config.project };
+      if (!config.projectFromWorkspace) return { scope: undefined, projectId: undefined };
+      const pid = deriveProjectId(session?.header?.cwd, config.projectMap);
+      if (!pid) return { scope: undefined, projectId: undefined };
+      // 新工作区就自动开一个项目平面（锚点由 createNode 补建）。目录名与想要的
+      // 项目 id 不一致时用 projectMap 覆盖，而不是靠系统猜。
+      if (!warnedNewWorkspace.has(pid)) {
+        warnedNewWorkspace.add(pid);
+        const exists = db
+          .prepare("SELECT 1 AS hit FROM nodes WHERE id = ? OR id LIKE ? LIMIT 1")
+          .get(`projects/${pid}`, `projects/${pid}/%`);
+        if (!exists) {
+          ctx.logger?.info?.(
+            `[nexusmemory] 新工作区 ${session?.header?.cwd ?? "?"} → 建立项目平面 projects/${pid}（目录名与既有 id 不一致时可配 projectMap 覆盖）`
+          );
+        }
+      }
+      return { scope: `project:${pid}`, projectId: pid };
+    };
+    const warnedNewWorkspace = new Set();
+    let currentScope = config.project ? { scope: `project:${config.project}`, projectId: config.project } : undefined;
 
     // 串行化刷新：一轮内可能有多次事件，只跑一次检索；期间的请求合并成最后一次。
     let busy = false;
@@ -229,8 +263,9 @@ async function applyPlugin(ctx, rawConfig) {
     const runRefresh = async (query) => {
       try {
         const block = buildMemoryBlock(openDatabase(), query, {
-          scope,
-          projectId: config.project,
+          // 作用域每轮按会话工作区解析（见 resolveScope）。
+          scope: currentScope?.scope,
+          projectId: currentScope?.projectId,
           budgetTokens: config.injectBudget,
           maxNodes: config.injectMaxNodes
         });
@@ -288,17 +323,10 @@ async function applyPlugin(ctx, rawConfig) {
       ? null
       : await import("../dist/src/core/capture.js");
 
-    let warnedNoProject = false;
     const capture = (text, sessionId) => {
       if (!captureModule) return;
       // 没声明 project 时，捕获默认落到用户平面（跨项目偏好/约定），
       // 否则 remember 会退回 legacy 全局前缀（claim/、decision/），更难回收。
-      if (!config.project && !warnedNoProject) {
-        warnedNoProject = true;
-        ctx.logger?.info?.(
-          "[nexusmemory] 未声明 project：自动捕获写入 user/ 平面；想让项目知识落到 projects/<pid>/，请在插件配置里设置 project"
-        );
-      }
       const key = createHash("sha1").update(`${sessionId}\u0000${text}`).digest("hex").slice(0, 16);
       // 事件可能被重放（重启/续跑），同一段文本只处理一次。
       if (seenCapture.has(key)) return;
@@ -307,7 +335,7 @@ async function applyPlugin(ctx, rawConfig) {
         const result = captureModule.captureText(openDatabase(), text, {
           mode: config.capture,
           session: sessionId,
-          scope: config.project ? `project:${config.project}` : "user"
+          scope: currentScope?.scope ?? "user"
         });
         if (result.outcomes.length > 0 && config.log) {
           ctx.logger?.info?.(`[nexusmemory] capture: ${captureModule.formatCaptureReceipt(result)}`);
@@ -327,6 +355,9 @@ async function applyPlugin(ctx, rawConfig) {
         if (sourceKind.startsWith("plugin:")) return;
         const text = userMessageText(event).trim();
         if (!text) return;
+        // 每轮按会话的工作区刷新作用域（同一进程里可能切换工作区）。
+        const db = openDatabase();
+        currentScope = resolveScope(session, db);
         refresh(text.slice(0, 200));
         capture(text, String(session?.id ?? "default"));
       }

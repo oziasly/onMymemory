@@ -11,7 +11,9 @@
 # 配置：
 #   storageRoot     记忆库根目录（含 storage/）。缺省 = NEXUS_ROOT ?? cwd
 #   toolTimeoutMs   单工具执行超时（毫秒），默认 60000
-#   project         当前项目 id（小写字母/数字/-/_）；声明后按 project:<id> 检索
+#   project         固定项目 id；声明后优先于工作区推导
+#   projectFromWorkspace  是否按会话 cwd 自动推导项目（默认 true）
+#   projectMap      cwd 目录名 → 项目 id 的覆盖表，如 { onmymemory: nexusmemory }
 #   mode            facade（6 个门面工具，默认）| full（22 个）
 #   injectMemory    是否每轮注入记忆块，默认 true；false 则退回"模型自己调工具"
 #   injectBudget    记忆块 token 预算，默认 600（100..4000）

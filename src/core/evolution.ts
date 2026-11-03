@@ -103,6 +103,10 @@ export function createNode(input: CreateNodeInput, source: MutationSource = {}, 
   assertWritableNode(input);
   if (input.parent_hubs?.length) ensurePlaneHubs(input.parent_hubs, db, source);
   const id = input.id ?? safeNodeIdFromName(input.name, input.type.replace("/", "_"));
+  // 按 scope 推导出的 id（projects/<pid>/…）也要有对应锚点，否则 validate-index
+  // 会报 missing parent hub，hub 列表里也会缺一块。
+  const scopeHub = id.startsWith("projects/") ? id.split("/").slice(0, 2).join("/") : null;
+  if (scopeHub && scopeHub !== id) ensurePlaneHubs([scopeHub], db, source);
   const filePath = nodeIdToPath(id);
   const mutationId = recordMutation(db, "create_node", id, filePath, input, source);
   try {
