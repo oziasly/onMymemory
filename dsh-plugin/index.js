@@ -37,6 +37,27 @@ const DIAG_LOG =
   process.env.NEXUS_DIAG_LOG ?? join(homedir(), ".dsh", "logs", "nexusmemory-diag.log");
 
 /** 把装配期的事实写进文件：宿主 stdout 常常看不到，排障只能靠落盘。 */
+/**
+ * 读取可选服务。
+ *
+ * Cordis 的上下文代理对**未在 inject 声明的服务**会在读属性时直接抛
+ * `cannot get property "x" without inject`——可选链拦不住，因为它连属性访问
+ * 都过不去。`ctx.reflect.get(name)` 是官方"不要求 inject"的读取入口，
+ * 服务缺失时返回 undefined。
+ */
+function optionalService(ctx, name) {
+  try {
+    if (typeof ctx?.reflect?.get === "function") return ctx.reflect.get(name);
+  } catch {
+    // 回落到直接读
+  }
+  try {
+    return ctx?.[name];
+  } catch {
+    return undefined;
+  }
+}
+
 function diag(message) {
   try {
     mkdirSync(dirname(DIAG_LOG), { recursive: true });
@@ -290,7 +311,7 @@ async function applyPlugin(ctx, rawConfig) {
           .prepare("SELECT 1 AS hit FROM nodes WHERE id = ? OR id LIKE ? LIMIT 1")
           .get(`projects/${pid}`, `projects/${pid}/%`);
         if (!exists) {
-          ctx.logger?.info?.(
+          optionalService(ctx, "logger")?.info?.(
             `[nexusmemory] 新工作区 ${cwd ?? "?"} → 建立项目平面 projects/${pid}（目录名与既有 id 不一致时可配 projectMap 覆盖）`
           );
         }
@@ -339,13 +360,13 @@ async function applyPlugin(ctx, rawConfig) {
           diag(`refresh#${diagRefreshCount}: query=${query.slice(0, 24)} → ${block.text.length}chars, ${block.nodeIds.length} nodes`);
         }
         if (config.log) {
-          ctx.logger?.info?.(
+          optionalService(ctx, "logger")?.info?.(
             `[nexusmemory] memory block refreshed (${block.tokens} tok, ${block.nodeIds.length} nodes, ${block.omitted} omitted)`
           );
         }
       } catch (error) {
         // 注入失败不能让对话失败：保持上一份快照，只记日志。
-        ctx.logger?.warn?.(`[nexusmemory] memory block refresh failed: ${error?.message ?? error}`);
+        optionalService(ctx, "logger")?.warn?.(`[nexusmemory] memory block refresh failed: ${error?.message ?? error}`);
       }
     };
 
@@ -401,7 +422,9 @@ async function applyPlugin(ctx, rawConfig) {
      * （手机 / 隧道），根本打不开。这里挂到宿主自己的 web 服务器上，同源访问。
      * 内存里缓存 5 秒，避免连点刷新时反复扫库与跑 git log。
      */
-    if (config.report && ctx.webServer?.register) {
+    const webServer = optionalService(ctx, "webServer");
+    if (config.report && webServer?.register) {
+      try {
       let cached = { at: 0, html: "" };
       let reportModule = null;
       const renderReport = async () => {
@@ -418,7 +441,7 @@ async function applyPlugin(ctx, rawConfig) {
         }
       };
 
-      const disposeReport = ctx.webServer.register({
+      const disposeReport = webServer.register({
         kind: "exact",
         path: config.reportPath,
         handler: async (req, res) => {
@@ -451,7 +474,7 @@ async function applyPlugin(ctx, rawConfig) {
       if (typeof disposeReport === "function") disposers.push(disposeReport);
 
       const statsPath = `${config.reportPath.replace(/\/report$/, "")}/stats`;
-      const disposeStats = ctx.webServer.register({
+      const disposeStats = webServer.register({
         kind: "exact",
         path: statsPath,
         handler: (req, res) => {
@@ -494,6 +517,10 @@ async function applyPlugin(ctx, rawConfig) {
         }
       });
       if (typeof disposeStats === "function") disposers.push(disposeStats);
+      } catch (error) {
+        // 面板是可选能力：注册失败只影响 UI，记忆本身必须照常工作。
+        diag(`report route registration failed: ${String(error?.message ?? error)}`);
+      }
       diag(`report route registered: ${config.reportPath} (token=${Boolean(config.reportToken)})`);
     } else if (config.report) {
       diag("report route NOT registered: ctx.webServer missing");
@@ -559,11 +586,11 @@ async function applyPlugin(ctx, rawConfig) {
           scope: currentScope?.scope ?? "user"
         });
         if (result.outcomes.length > 0 && config.log) {
-          ctx.logger?.info?.(`[nexusmemory] capture: ${captureModule.formatCaptureReceipt(result)}`);
+          optionalService(ctx, "logger")?.info?.(`[nexusmemory] capture: ${captureModule.formatCaptureReceipt(result)}`);
         }
       } catch (error) {
         // 捕获失败不影响对话，也不静默：留下原因。
-        ctx.logger?.warn?.(`[nexusmemory] capture failed: ${error?.message ?? error}`);
+        optionalService(ctx, "logger")?.warn?.(`[nexusmemory] capture failed: ${error?.message ?? error}`);
       }
     };
 
@@ -617,9 +644,9 @@ async function applyPlugin(ctx, rawConfig) {
   });
 
   const stale = staleBuildWarning();
-  if (stale && config.log) ctx.logger?.warn?.(`[nexusmemory] ${stale}`);
+  if (stale && config.log) optionalService(ctx, "logger")?.warn?.(`[nexusmemory] ${stale}`);
   if (config.log) {
-    ctx.logger?.info?.(
+    optionalService(ctx, "logger")?.info?.(
       `[nexusmemory] ${defs.length} tools (${config.mode}) · inject=${config.injectMemory ? `${config.injectBudget}tok` : "off"} · capture=${config.capture} · ` +
         `memory=${storageRoot}${stale ? " · 构建已过期，需重启宿主" : ""}`
     );
