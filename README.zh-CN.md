@@ -157,6 +157,7 @@ activate_context(query, budget)
 | `npm run list-proposals` / `decide-proposal -- <id> <action>` | 人工裁决队列 |
 | `npm run lint-retrieval -- decay\|anchors\|events` | 衰减/锚点提议、激活流水 |
 | `npm run repair-index [-- --apply]` | 修复历史坏数据（空边、未知类型、悬空锚点），默认干跑 |
+| `nexus_review action=lint_observations` | 把攒够 3 条证据的主体提成"观察"提议（人工批准后落图） |
 
 MCP 客户端接入（Cursor / Claude Code / Windsurf）与 DSH 插件加载方式见 [README.md](README.md) 的对应章节；工具面默认 6 个门面工具，`NEXUS_TOOL_MODE=full` 时暴露全部 22 个。
 
@@ -171,7 +172,8 @@ MCP 客户端接入（Cursor / Claude Code / Windsurf）与 DSH 插件加载方�
 3. **没有向量轨**：检索已是 RRF 融合（多路命中互相加强，`per_path` 可审计），但只有关键词 + 图扩展；同义改写（例如「作用域」↔「scope」）仍可能漏召。
 4. **冲突队列已清理，但历史仍可追**：旧检测器（commit `5ea2779`）留下的 296 条假冲突已批量驳回（`nexus_review action=bulk_dismiss`），现在 pending 只剩 1 条合并提议。新检测器改为结构化槽位 + owner + 时间/来源排序。
 5. **冲突可见但有限**：`contradict` / `supersedes` 已能在 `activate_context` 里渲染成"⚠ Conflicts with …"一行，且人裁定"这两条不是一回事"会写入 `distinct_from` 边（删库重建后仍在）；但覆盖的只是图里已连边的节点，未连边的同主题说法仍靠槽位规则发现。
-6. **无可见性界面**：只有 CLI 与工具返回值，看不到库里 172 条记忆的全貌。
+6. **观察层只有规则版**：`observation` 用"摘取最新断言 + supports 证据链"的方式固化，不做 LLM 归纳，也没有 `refute`（否定既有信念）的动作。
+7. **无可见性界面**：只有 CLI 与工具返回值，看不到库里 172 条记忆的全貌。
 7. **库内是明文**：注入与捕获出口会脱敏常见凭据/PII，但 `storage/index/**.md` 本身不加密、无密级；且 Git 历史让"真删除"不成立。
 8. **无 CI、无 LICENSE 文件**（`package.json` 为 `private`），复用前请先确认授权。
 9. **DSH 版本兼容未声明**：插件在进程内 `import` 编译产物，`npm run build` 后**必须重启宿主**才会生效。
