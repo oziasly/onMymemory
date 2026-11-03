@@ -5,15 +5,21 @@
 # 作为开发 overlay 时（dsh web --patch ./dsh-plugin/cordis.patch.dev.yml），
 # 插件行按绝对路径解析，见 cordis.patch.dev.yml。
 #
+# 这里**不写绝对路径**：storageRoot 缺省时插件回落到 NEXUS_ROOT 或宿主 cwd，
+# 换机器/换目录都不需要改本文件（三家竞品的 patch 同样不带绝对路径）。
+#
 # 配置：
-#   storageRoot    NexusMemory 存储根（含 storage/）
-#   toolTimeoutMs  单工具执行超时（毫秒）
-#   project        可选：当前项目 id。声明后引导模型用 scope:"project:<pid>"
-#                  检索、用 projects/<pid>/ 前缀沉淀项目知识。
+#   storageRoot     记忆库根目录（含 storage/）。缺省 = NEXUS_ROOT ?? cwd
+#   toolTimeoutMs   单工具执行超时（毫秒），默认 60000
+#   project         当前项目 id（小写字母/数字/-/_）；声明后按 project:<id> 检索
+#   mode            facade（6 个门面工具，默认）| full（22 个）
+#   injectMemory    是否每轮注入记忆块，默认 true；false 则退回"模型自己调工具"
+#   injectBudget    记忆块 token 预算，默认 600（100..4000）
+#   injectMaxNodes  最多展开几条正文，默认 6
 - insert:
     - id: nexusmemory
       name: nexusmemory-dsh
       config:
-        storageRoot: /Users/oziaslyz/Documents/onMymemory
         toolTimeoutMs: 60000
         # project: my-project   # 取消注释以声明当前项目
+        # injectBudget: 600

@@ -1,14 +1,17 @@
 # NexusMemory × DSH —— 开发 overlay（--patch）
 #
 # 用法：
-#   dsh web --patch /Users/oziaslyz/Documents/onMymemory/dsh-plugin/cordis.patch.dev.yml
+#   NEXUS_ROOT=/absolute/path/to/onMymemory \
+#     dsh web --patch /absolute/path/to/onMymemory/dsh-plugin/cordis.patch.dev.yml
 #
-# 开发模式下插件行按绝对路径解析（不会经过 pnpm 安装）。
-# project 字段可选：声明后引导模型用 scope:"project:<pid>" 检索项目知识。
+# 开发模式按**绝对路径**解析插件行（不经过 pnpm 安装）；把下面 name 换成你自己的
+# 路径即可。storageRoot 用 !!js 读环境变量，避免把机器相关路径写死进仓库。
 - insert:
     - id: nexusmemory
-      name: /Users/oziaslyz/Documents/onMymemory/dsh-plugin/index.js
+      name: /CHANGE/ME/dsh-plugin/index.js
       config:
-        storageRoot: /Users/oziaslyz/Documents/onMymemory
+        storageRoot: !!js process.env.NEXUS_ROOT
         toolTimeoutMs: 60000
-        # project: my-project   # 取消注释以声明当前项目
+        # project: my-project
+        # injectBudget: 600
+        # injectMemory: false
