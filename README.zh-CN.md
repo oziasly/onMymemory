@@ -109,12 +109,15 @@ remember(statement)
 
 ```text
 activate_context(query, budget)
-  → 4 路候选：exact(1.0) · alias(0.96) · like(0.78) · fts(0.70，含 CJK 2-gram)
-  → 质量惩罚：低置信 & 无来源的记忆降权（×0.5 / 0.75 / 0.9）
+  → 4 路候选：exact · alias · like · fts（CJK 2-gram 覆盖 name/alias/摘要）
+  → 每路先截断（max(2×limit, 20)），再用 RRF 融合：score = Σ 1/(60 + rank)
+  → 质量惩罚：低置信 & 无来源的记忆降权（×0.5 / 0.75 / 0.9），只乘一次
   → 图扩展：从种子沿边扩 2 跳，优先 part_of > contradict > supersedes > supports
-  → 按分排序 + 贪心装包到 token 预算，超预算条目剪掉并计数
+  → 装包：正文装不下 → 降级为索引行（- [type] 名称 (id)），索引行也装不下才剪掉
   → 写回激活反馈：边的 last_activated_at、共激活边 weight += 0.05
 ```
+
+每条候选都带 `per_path`（哪几路命中、各自名次与贡献），排序因此可审计。
 
 实测检索延迟 **0.58 ms**（163 节点，无 scope）/ **0.63 ms**（带 `project:` scope）；当前库 166 节点。
 
@@ -164,7 +167,7 @@ MCP 客户端接入（Cursor / Claude Code / Windsurf）与 DSH 插件加载方�
 
 1. **自动捕获只有规则版**：`capture: light`（默认）只认显式记忆指令（记住/以后/约定/必须/不要…），`eager` 才额外认槽位事实；疑问句、代码块、工具回声一律丢弃。覆盖窄是有意的——宁可漏记，也不灌库。历史会话回填（F2 的后半）还没做。
 2. **自动注入是首版**：记忆块已接 `systemPrompt.context`，但检索仍是关键词 + 图扩展（无向量），同一轮内的 query 只取用户消息前 200 字。
-3. **检索打分是常数**（1.0 / 0.96 / 0.78 / 0.70 乘质量因子），不是 RRF；新增第 5 路检索要改代码而不是加配置。
+3. **没有向量轨**：检索已是 RRF 融合（多路命中互相加强，`per_path` 可审计），但只有关键词 + 图扩展；同义改写（例如「作用域」↔「scope」）仍可能漏召。
 4. **冲突队列已清理，但历史仍可追**：旧检测器（commit `5ea2779`）留下的 296 条假冲突已批量驳回（`nexus_review action=bulk_dismiss`），现在 pending 只剩 1 条合并提议。新检测器改为结构化槽位 + owner + 时间/来源排序。
 5. **冲突可见但有限**：`contradict` / `supersedes` 已能在 `activate_context` 里渲染成"⚠ Conflicts with …"一行，且人裁定"这两条不是一回事"会写入 `distinct_from` 边（删库重建后仍在）；但覆盖的只是图里已连边的节点，未连边的同主题说法仍靠槽位规则发现。
 6. **无可见性界面**：只有 CLI 与工具返回值，看不到库里 172 条记忆的全貌。

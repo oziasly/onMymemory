@@ -83,7 +83,7 @@ query time.
 | `nodes` | one row per OKF node (id, name, type, raw_file_path, yaml_metadata) |
 | `edges` | `parent_hubs` (as `part_of`) + `connections`; unique per (source, target, relation_type); confidence/weight/decay for the feedback loop |
 | `aliases` | node aliases plus `normalized_alias` for exact alias lookup |
-| `node_fts` | FTS5 virtual table (`id UNINDEXED, name, aliases, summary, bigrams`); `bigrams` holds Han 2-grams of **name + aliases only** |
+| `node_fts` | FTS5 virtual table (`id UNINDEXED, name, aliases, summary, bigrams`); `bigrams` holds Han 2-grams of **name, aliases and summary** |
 | `raw_sources`, `ingest_jobs`, `assets` | ingest pipeline state |
 | `proposals`, `mutation_queue`, `locks` | human review, durable mutations, concurrency |
 | `activation_events`, `suppressed_pairs` | retrieval feedback loop material |
@@ -94,17 +94,25 @@ file is written, `upsertNode` syncs `nodes`, `aliases`, `node_fts`, and
 edges/aliases/FTS/asset rows. `rebuild_index` re-derives all of it from the
 Markdown files, across all scopes.
 
-Retrieval (`search_nodes`) runs four passes and merges candidates by score:
+Retrieval (`search_nodes`) runs four passes and fuses them with reciprocal rank
+fusion, so a node several passes agree on outranks one only a single pass found:
 
-| Pass | Score | Mechanism |
-|---|---|---|
-| exact | 1.0 | id or name equality |
-| alias | 0.96 | normalized alias equality |
-| like | 0.78 | `%query%` on id and name |
-| fts | 0.7 | FTS5 bm25; each token expands to `token*` plus CJK 2-gram phrases |
+| Pass | Mechanism |
+|---|---|
+| exact | id or name equality |
+| alias | normalized alias equality |
+| like | `%query%` on id and name |
+| fts | FTS5 bm25; each token expands to `token*` plus CJK 2-gram phrases |
 
-Low-confidence, source-less nodes are downweighted (quality penalty), and the
-scope filter is appended to every pass.
+Each pass is capped (`max(2 * limit, 20)`) before fusion so one over-eager arm
+cannot crowd the others out; `score = sum(1 / (60 + rank))`, and every candidate
+carries a `per_path` list (arm, rank, contribution) so a ranking can be audited.
+The quality penalty is applied once, after fusion. The scope filter is appended
+to every pass.
+
+`activate_context` packs nodes into the token budget: a node whose body does not
+fit degrades to a one-line index entry rather than disappearing, and the number
+of fully pruned nodes is reported.
 
 ## Common Commands
 
@@ -414,7 +422,8 @@ Use a local MCP server entry with the repository as `cwd`:
 - PDF extraction is provider-ready but not yet backed by a high-fidelity parser.
 - Image nodes currently use metadata-only descriptions unless a Vision provider is added.
 - Semantic vector retrieval has provider extension points; FTS/BM25 is the active default.
-- CJK recall covers node names and aliases only; summary-only CJK words do not match yet.
+- CJK recall covers names, aliases and summaries through 2-gram expansion; there is
+  still no embedding track, so paraphrase without shared characters is unreachable.
 - Scope filtering is SQL `LIKE` on the id column (plus post-FTS row filtering);
   it does not use an index — fine at current data scale, revisit at tens of
   thousands of nodes.
