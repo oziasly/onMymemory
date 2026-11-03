@@ -31,6 +31,18 @@ export const inject = ["tools", "systemPrompt"];
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DIST_ENTRY = join(HERE, "..", "dist", "src", "server", "tools.js");
 const APPLY_ERROR_LOG = join(homedir(), ".dsh", "logs", "nexusmemory-apply-error.log");
+const DIAG_LOG =
+  process.env.NEXUS_DIAG_LOG ?? join(homedir(), ".dsh", "logs", "nexusmemory-diag.log");
+
+/** 把装配期的事实写进文件：宿主 stdout 常常看不到，排障只能靠落盘。 */
+function diag(message) {
+  try {
+    mkdirSync(dirname(DIAG_LOG), { recursive: true });
+    appendFileSync(DIAG_LOG, `${new Date().toISOString()} ${message}\n`);
+  } catch {
+    // 诊断本身不能影响加载
+  }
+}
 
 const MODES = new Set(["facade", "full"]);
 const CAPTURE_MODES = new Set(["off", "light", "eager"]);
@@ -123,7 +135,7 @@ function userMessageText(event) {
 
 /** 注入 system prompt 的指令段（order 100-199 是工具引导约定区间）。
  *  工具名按 mode 动态生成：facade 用 nexus_* 门面名，full 用原生名。 */
-function buildGuidance(projectId, mode = "facade", injectMemory = true) {
+function buildGuidance(projectId, mode = "facade", injectMemory = true, scopeMode = "all") {
   const queryTool = mode === "full" ? "activate_context" : "nexus_query";
   const searchTool = mode === "full" ? "search_nodes" : "nexus_query";
   const rememberTool = mode === "full" ? "remember" : "nexus_remember";
@@ -131,11 +143,15 @@ function buildGuidance(projectId, mode = "facade", injectMemory = true) {
   const reviewTool = mode === "full" ? "create_proposal" : "nexus_review";
 
   const scopeLine = projectId
-    ? `当前工作项目是 \`${projectId}\`：
+    ? `当前项目是 \`${projectId}\`：
 - 搜索/激活记忆时给 ${searchTool} 传 scope: "project:${projectId}"${mode === "full" ? "" : "（action: \"search\" 或 \"activate\"）"}。
 - 沉淀项目知识时用 projects/${projectId}/ 前缀的节点 id，挂到 projects/${projectId} 锚点。
 - 沉淀跨项目的个人知识（偏好、习惯）时用 user/ 前缀，挂到 user 锚点。`
-    : `未声明当前项目：搜索默认全量（跨所有项目与用户级）；沉淀知识时按内容选择
+    : scopeMode === "workspace"
+      ? `项目**按当前工作区自动推导**：注入块里的"项目：projects/<pid>"那一行就是当前项目 id。
+- 检索会自动收窄到该项目平面（沿边相连的 user/ 记忆仍会带出）。
+- 沉淀项目知识时用 projects/<pid>/ 前缀；跨项目的个人知识用 user/ 前缀。`
+      : `未声明当前项目：搜索默认全量（跨所有项目与用户级）；沉淀知识时按内容选择
 projects/<pid>/（项目级，挂到对应项目锚点）或 user/（用户级）前缀。`;
   return `## NexusMemory 长期记忆使用规范
 
@@ -188,6 +204,11 @@ async function applyPlugin(ctx, rawConfig) {
 
   const disposers = [];
   const defs = config.mode === "full" ? toolDefinitions : facadeToolDefinitions;
+  diag(
+    `apply: tools=${Boolean(ctx.tools?.register)} section=${Boolean(ctx.systemPrompt?.section)} ` +
+      `context=${Boolean(ctx.systemPrompt?.context)} on=${Boolean(ctx.on)} ` +
+      `inject=${config.injectMemory} capture=${config.capture} scope=${config.project ? "project" : config.projectFromWorkspace ? "workspace" : "all"}`
+  );
   for (const def of defs) {
     const disposer = ctx.tools.register({
       name: def.name,
@@ -213,7 +234,12 @@ async function applyPlugin(ctx, rawConfig) {
     const disposeSection = ctx.systemPrompt.section({
       name: "nexusmemory-guidance",
       order: 150,
-      text: buildGuidance(config.project, config.mode, config.injectMemory)
+      text: buildGuidance(
+        config.project,
+        config.mode,
+        config.injectMemory,
+        config.project ? "project" : config.projectFromWorkspace ? "workspace" : "all"
+      )
     });
     if (typeof disposeSection === "function") disposers.push(disposeSection);
   }
@@ -305,6 +331,7 @@ async function applyPlugin(ctx, rawConfig) {
       });
     };
 
+    let assemblyCalls = 0;
     if (ctx.systemPrompt?.context) {
       const disposeContext = ctx.systemPrompt.context({
         name: "nexusmemory-memory",
@@ -312,7 +339,11 @@ async function applyPlugin(ctx, rawConfig) {
         // 记忆正文可能含 {{ }}，必须关闭变量插值，否则整个 prompt 组装会抛错。
         interpolate: false,
         // 组装期同步只读缓存；空块返回空串，DSH 会丢弃空贡献。
-        text: () => memory.text
+        text: () => {
+          assemblyCalls += 1;
+          if (assemblyCalls <= 3) diag(`assemble#${assemblyCalls}: block=${memory.text.length}chars`);
+          return memory.text;
+        }
       });
       if (typeof disposeContext === "function") disposers.push(disposeContext);
     }
