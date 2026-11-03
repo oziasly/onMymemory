@@ -1,0 +1,259 @@
+/**
+ * 自动捕获（F2）：把对话里的"值得记住的句子"变成记忆候选。
+ *
+ * 设计取向与竞品的差异（见 docs/学习与优化总纲.md §2.2）：
+ * - **零 LLM**：只靠规则表。代价是覆盖窄，收益是零 token、可解释、可测试；
+ * - **高精度优先**：默认只认两类信号——显式记忆指令、可验证的槽位事实；
+ *   宁可漏掉十条普通叙述，也不要把闲聊灌进库；
+ * - **四态回报**：每条候选都要说清 `accept / merge / defer / drop`，
+ *   调用方（插件收据）能据此告诉用户"这条去了哪、为什么没进"；
+ * - **防回声**：本工具自己的输出、工具调用痕迹、代码块一律不入库，
+ *   否则"记忆里讨论记忆"会自我强化。
+ */
+
+import { normalizeText } from "./ids.js";
+import { remember, type RememberInput } from "./evolution.js";
+import type { NexusDatabase } from "../storage/sqlite.js";
+import type { OkfNodeType } from "../types/schema.js";
+
+export type CaptureMode = "off" | "light" | "eager";
+
+export type CaptureCandidate = {
+  statement: string;
+  type: OkfNodeType;
+  /** 命中哪一条规则，用于审计与调参。 */
+  rule: "explicit" | "slot";
+  /** 规则命中时的触发词，便于解释"为什么记这条"。 */
+  trigger: string;
+};
+
+export type CaptureDisposition = "accept" | "merge" | "defer" | "drop";
+
+export type CaptureOutcome = {
+  statement: string;
+  disposition: CaptureDisposition;
+  rule?: CaptureCandidate["rule"];
+  /** 写入或复用的节点 id（drop 时为空）。 */
+  id?: string;
+  /** 自动写入了 supersedes 边（说明它取代了旧事实）。 */
+  superseded?: boolean;
+  /** 产生了待裁决冲突提案（说明一条人话需要人类裁决）。 */
+  conflict?: boolean;
+  /** drop 的原因。 */
+  reason?: string;
+};
+
+export type CaptureResult = {
+  mode: CaptureMode;
+  accepted: number;
+  merged: number;
+  deferred: number;
+  dropped: number;
+  outcomes: CaptureOutcome[];
+};
+
+/** 显式记忆指令：用户/模型在明确表达"这条要长期记住"。 */
+const EXPLICIT_TRIGGERS = [
+  "记住",
+  "记一下",
+  "记下",
+  "以后",
+  "从今以后",
+  "今后",
+  "往后",
+  "以后都",
+  "约定",
+  "规定",
+  "规范",
+  "默认",
+  "一律",
+  "统一用",
+  "都用",
+  "必须",
+  "禁止",
+  "不要再",
+  "别再用"
+];
+
+/**
+ * 槽位事实：这类句子是客观可核对的（版本/IP/端口/主机名），
+ * 且与冲突检测共用同一套槽位，捕获后能立刻参与取代判定。
+ */
+const SLOT_PATTERN =
+  /(端口|port|版本|version|主机名|hostname|\bip\b|地址)\s*(?:是|为|=|:|：|已经|已|改成|改为|设为|设置为|升级到|更新到|变更为|叫)\s*[^\s，。；]{1,40}/iu;
+
+/** 疑问/请求：不是陈述，不记。 */
+const QUESTION_MARKERS = /[?？]|(吗|呢|如何|怎么|为什么|多少|是不是|能不能|可不可以|要不要)/u;
+
+/** 工具箱痕迹：记忆工具自己的输出、MCP 调用、脱敏占位符。 */
+const ECHO_MARKERS = /(nexus_[a-z_]+|mcp__[a-z_]+|tool_result|tool call|\[REDACTED:)/iu;
+
+/** 代码/命令：除非用户明确说"记住这个命令"，否则不入库（v1 一律不入库）。 */
+const CODE_MARKERS = /(```|^\s*\$|\bnpm (run|install)\b|\bgit [a-z]|\bnode -e\b)/u;
+
+const MIN_STATEMENT = 8;
+const MAX_STATEMENT = 200;
+
+/** 把一段消息切成句子（中英文标点 + 换行）。 */
+function splitSentences(text: string): string[] {
+  return text
+    .split(/(?<=[。！!；;？?\n])/u)
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
+/** 句子里是否含有触发词；返回命中的那个（用于审计）。 */
+function matchTrigger(sentence: string): string | null {
+  for (const trigger of EXPLICIT_TRIGGERS) {
+    if (sentence.includes(trigger)) return trigger;
+  }
+  return null;
+}
+
+function isNoise(sentence: string): string | null {
+  if (sentence.length < MIN_STATEMENT) return "too short";
+  if (QUESTION_MARKERS.test(sentence)) return "question, not a statement";
+  if (ECHO_MARKERS.test(sentence)) return "echo of a memory tool";
+  if (CODE_MARKERS.test(sentence)) return "code or command";
+  // 只剩标点/表情的句子：按总字数判断，不能要求连续 4 字——
+  // "记住：约定一。" 这类中文短句会被冒号切断，连续判定会误伤。
+  const readable = (sentence.match(/[\p{Script=Han}A-Za-z0-9]/gu) ?? []).length;
+  if (readable < 4) return "no readable content";
+  return null;
+}
+
+/** 归一化句子用于批内去重（去空白、去尾标点）。 */
+function dedupeKey(sentence: string): string {
+  return normalizeText(sentence).replace(/\s+/g, "");
+}
+
+/**
+ * 抽取候选（纯函数，不写库）。这就是 F2 的全部"智能"——一张规则表。
+ *
+ * @param text 一段用户消息
+ * @param mode light 只认显式指令；eager 额外认槽位事实
+ */
+export function extractCandidates(text: string, mode: CaptureMode = "light"): CaptureCandidate[] {
+  if (mode === "off") return [];
+  const candidates: CaptureCandidate[] = [];
+  const seen = new Set<string>();
+
+  for (const sentence of splitSentences(text)) {
+    const noise = isNoise(sentence);
+    if (noise) continue;
+
+    const statement = sentence.length > MAX_STATEMENT ? `${sentence.slice(0, MAX_STATEMENT - 1)}…` : sentence;
+    const key = dedupeKey(statement);
+    if (seen.has(key)) continue;
+
+    const trigger = matchTrigger(sentence);
+    if (trigger) {
+      seen.add(key);
+      candidates.push({ statement, type: "decision", rule: "explicit", trigger });
+      continue;
+    }
+
+    // 槽位事实只在 eager 档捕获：它们是客观事实，但噪音率高于显式指令。
+    if (mode === "eager" && SLOT_PATTERN.test(sentence)) {
+      seen.add(key);
+      candidates.push({ statement, type: "claim", rule: "slot", trigger: "slot" });
+    }
+  }
+  return candidates;
+}
+
+/** 每档每轮的候选上限：宁可少记，也不要刷库。 */
+export function captureLimit(mode: CaptureMode): number {
+  if (mode === "eager") return 5;
+  if (mode === "light") return 2;
+  return 0;
+}
+
+/**
+ * 把候选落库并回报四态。
+ *
+ * 判定依据复用 `remember` 的返回：
+ * - 节点已存在（同 id）        → `merge`（幂等复用，不新建）
+ * - 自动写入了 supersedes 边    → `accept` + `superseded`
+ * - 产生了待裁决冲突提案        → `defer`
+ * - 其余                        → `accept`
+ */
+export function captureText(
+  db: NexusDatabase,
+  text: string,
+  options: { mode?: CaptureMode; session?: string; scope?: RememberInput["scope"]; parentHubs?: string[] } = {}
+): CaptureResult {
+  const mode = options.mode ?? "light";
+  const limit = captureLimit(mode);
+  const outcomes: CaptureOutcome[] = [];
+
+  if (limit === 0) {
+    return { mode, accepted: 0, merged: 0, deferred: 0, dropped: 0, outcomes };
+  }
+
+  const candidates = extractCandidates(text, mode).slice(0, limit);
+  for (const candidate of candidates) {
+    try {
+      const result = remember(
+        {
+          statement: candidate.statement,
+          type: candidate.type,
+          scope: options.scope,
+          parent_hubs: options.parentHubs
+        },
+        { session: options.session ?? "auto_capture", client: "dsh-plugin" },
+        db
+      );
+
+      let disposition: CaptureDisposition = "accept";
+      if (result.reused) disposition = "merge";
+      else if (result.conflict_proposals > 0) disposition = "defer";
+
+      outcomes.push({
+        statement: candidate.statement,
+        disposition,
+        rule: candidate.rule,
+        id: result.id,
+        superseded: result.superseded_edges > 0,
+        conflict: result.conflict_proposals > 0
+      });
+    } catch (error) {
+      // 单条失败不影响其余候选；原因如实回报，不静默。
+      outcomes.push({
+        statement: candidate.statement,
+        disposition: "drop",
+        rule: candidate.rule,
+        reason: error instanceof Error ? error.message : String(error)
+      });
+    }
+  }
+
+  return {
+    mode,
+    accepted: outcomes.filter((outcome) => outcome.disposition === "accept").length,
+    merged: outcomes.filter((outcome) => outcome.disposition === "merge").length,
+    deferred: outcomes.filter((outcome) => outcome.disposition === "defer").length,
+    dropped: outcomes.filter((outcome) => outcome.disposition === "drop").length,
+    outcomes
+  };
+}
+
+/** 一行人类可读的收据（插件日志/面板复用）。 */
+export function formatCaptureReceipt(result: CaptureResult): string {
+  if (result.outcomes.length === 0) return "";
+  const parts = result.outcomes.map((outcome) => {
+    const label =
+      outcome.disposition === "accept"
+        ? outcome.superseded
+          ? "写入（取代旧事实）"
+          : "写入"
+        : outcome.disposition === "merge"
+          ? "已存在，复用"
+          : outcome.disposition === "defer"
+            ? "待裁决（与既有记忆冲突）"
+            : `丢弃（${outcome.reason ?? "规则过滤"}）`;
+    const id = outcome.id ? ` ${outcome.id}` : "";
+    return `${label}${id}`;
+  });
+  return parts.join("；");
+}

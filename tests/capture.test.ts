@@ -1,0 +1,126 @@
+import { describe, expect, it } from "vitest";
+import { openDatabase, initDb } from "../src/storage/sqlite.js";
+import {
+  captureLimit,
+  captureText,
+  extractCandidates,
+  formatCaptureReceipt
+} from "../src/core/capture.js";
+import { listProposals } from "../src/core/proposals.js";
+import "./test-utils.js";
+
+function freshDb() {
+  const db = openDatabase();
+  initDb(db);
+  return db;
+}
+
+describe("extractCandidates", () => {
+  it("捕获显式记忆指令，并带上触发词", () => {
+    const candidates = extractCandidates("以后都用 pnpm 安装依赖。");
+    expect(candidates).toHaveLength(1);
+    expect(candidates[0]?.rule).toBe("explicit");
+    expect(candidates[0]?.trigger).toBe("以后");
+    expect(candidates[0]?.type).toBe("decision");
+  });
+
+  it("丢弃疑问句、代码块与工具回声", () => {
+    const text = [
+      "这个能不能也支持一下？",
+      "```bash",
+      "npm run build",
+      "```",
+      "nexus_query 返回了 5 条记忆。",
+      "记住：端口是 3081。"
+    ].join("\n");
+    const candidates = extractCandidates(text, "eager");
+    expect(candidates.map((c) => c.statement)).toEqual(["记住：端口是 3081。"]);
+  });
+
+  it("light 档只认显式指令，eager 档才认槽位事实", () => {
+    const sentence = "DSH 的端口是 3080。";
+    expect(extractCandidates(sentence, "light")).toHaveLength(0);
+    expect(extractCandidates(sentence, "eager")).toHaveLength(1);
+    expect(extractCandidates(sentence, "eager")[0]?.rule).toBe("slot");
+  });
+
+  it("批内去重：同一句重复出现只留一条", () => {
+    const candidates = extractCandidates("记住：发布窗口是周三。记住：发布窗口是周三。");
+    expect(candidates).toHaveLength(1);
+  });
+
+  it("每档有上限", () => {
+    expect(captureLimit("off")).toBe(0);
+    expect(captureLimit("light")).toBe(2);
+    expect(captureLimit("eager")).toBe(5);
+  });
+});
+
+describe("captureText", () => {
+  it("新事实 accept 并落库", () => {
+    const db = freshDb();
+    const result = captureText(db, "以后都用 pnpm 安装依赖。", { mode: "light", session: "s1" });
+    expect(result.accepted).toBe(1);
+    expect(result.outcomes[0]?.disposition).toBe("accept");
+    expect(result.outcomes[0]?.id).toBeTruthy();
+    db.close();
+  });
+
+  it("重复捕获同一条陈述 → merge（幂等，不新建）", () => {
+    const db = freshDb();
+    const first = captureText(db, "以后都用 pnpm 安装依赖。", { mode: "light", session: "s1" });
+    const second = captureText(db, "以后都用 pnpm 安装依赖。", { mode: "light", session: "s1" });
+    expect(first.outcomes[0]?.disposition).toBe("accept");
+    expect(second.outcomes[0]?.disposition).toBe("merge");
+    expect(second.outcomes[0]?.id).toBe(first.outcomes[0]?.id);
+    db.close();
+  });
+
+  it("与既有记忆冲突时 → defer，并生成待裁决提案", () => {
+    const db = freshDb();
+    // 冲突检测按"主体标识"对齐，所以陈述里要带主体（DSH）——真实用法也是如此
+    captureText(db, "记住：DSH 主机名是 oziasly-inspiron-7590。", { mode: "light", session: "s1" });
+    const before = listProposals("pending", db).filter((p) => p.type === "conflict_review").length;
+
+    const result = captureText(db, "记住：DSH 主机名已改为 homeassistant。", { mode: "light", session: "s1" });
+    const after = listProposals("pending", db).filter((p) => p.type === "conflict_review").length;
+
+    // 要么被判为可自动取代（accept + superseded），要么升级人工（defer）；
+    // 两种都不允许静默丢弃。
+    const outcome = result.outcomes[0];
+    expect(outcome?.disposition === "defer" || outcome?.superseded === true).toBe(true);
+    if (outcome?.disposition === "defer") expect(after).toBe(before + 1);
+    db.close();
+  });
+
+  it("off 档不捕获任何东西", () => {
+    const db = freshDb();
+    const result = captureText(db, "记住：发布窗口是周三。", { mode: "off" });
+    expect(result.outcomes).toHaveLength(0);
+    expect(result.accepted).toBe(0);
+    db.close();
+  });
+
+  it("每轮最多捕获 light 档的两条", () => {
+    const db = freshDb();
+    const text = "记住：发布窗口固定为每周三上午。记住：发布前必须跑全量测试。记住：回滚脚本放在 scripts 目录下。";
+    const result = captureText(db, text, { mode: "light" });
+    expect(result.outcomes).toHaveLength(2);
+    db.close();
+  });
+
+  it("过短的陈述被丢弃（少于 8 字不记）", () => {
+    const db = freshDb();
+    const result = captureText(db, "记住：约定一。", { mode: "light" });
+    expect(result.outcomes).toHaveLength(0);
+    expect(extractCandidates("记住：约定一。", "light")).toHaveLength(0);
+    db.close();
+  });
+
+  it("收据把四态翻译成人话", () => {
+    const db = freshDb();
+    const result = captureText(db, "以后都用 pnpm 安装依赖。", { mode: "light" });
+    expect(formatCaptureReceipt(result)).toContain("写入");
+    db.close();
+  });
+});
