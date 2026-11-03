@@ -282,10 +282,9 @@ async function applyPlugin(ctx, rawConfig) {
         const text = userMessageText(event).trim();
         if (!text) return;
         refresh(text.slice(0, 200));
-        return;
       }
-      // 回合开始：用项目上下文兜底刷新一次（未声明项目时 refresh 内部会清空）。
-      if (type === "turn/start") refresh("");
+      // turn/start 刻意不刷新：它与 user/message 的到达顺序不确定，用它清空/重建
+      // 会把刚算好的记忆块抹掉；项目画像已在 apply 的首次 refresh 里建立。
     });
     if (typeof disposeEvent === "function") disposers.push(disposeEvent);
 
