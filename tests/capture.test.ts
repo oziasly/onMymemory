@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { openDatabase, initDb } from "../src/storage/sqlite.js";
 import {
+  captureCandidates,
   captureLimit,
   captureText,
   extractCandidates,
@@ -101,11 +102,38 @@ describe("captureText", () => {
     db.close();
   });
 
-  it("每轮最多捕获 light 档的两条", () => {
+  it("每轮最多捕获 light 档的两条，并如实报告被上限跳过的一条", () => {
     const db = freshDb();
     const text = "记住：发布窗口固定为每周三上午。记住：发布前必须跑全量测试。记住：回滚脚本放在 scripts 目录下。";
     const result = captureText(db, text, { mode: "light" });
     expect(result.outcomes).toHaveLength(2);
+    expect(result.skipped_by_limit).toBe(1);
+    db.close();
+  });
+
+  it("captureCandidates 不截断：已抽出的 5 条全部落库", () => {
+    const db = freshDb();
+    const text = [
+      "记住：发布窗口固定为每周三上午。",
+      "记住：发布前必须跑全量测试。",
+      "记住：回滚脚本放在 scripts 目录下。",
+      "记住：数据库迁移必须先备份。",
+      "记住：线上变更必须两人复核。"
+    ].join("");
+    const candidates = extractCandidates(text, "light");
+    expect(candidates).toHaveLength(5);
+
+    const result = captureCandidates(db, candidates, { mode: "light", session: "backfill" });
+    expect(result.outcomes).toHaveLength(5);
+    expect(result.dropped).toBe(0);
+    expect(result.skipped_by_limit).toBe(0);
+    expect(result.accepted).toBe(5);
+
+    // 回填可重跑：同样 5 条第二次全部 merge，不新建节点。
+    const second = captureCandidates(db, candidates, { mode: "light", session: "backfill" });
+    expect(second.merged).toBe(5);
+    expect(second.accepted).toBe(0);
+    expect(db.prepare("SELECT COUNT(*) c FROM nodes").get()).toMatchObject({ c: 5 });
     db.close();
   });
 

@@ -14,12 +14,12 @@
  *   npm run backfill-history -- --scope project:dsh --limit 10 --mode eager
  */
 
-import { captureText, extractCandidates, type CaptureMode } from "../core/capture.js";
+import { captureCandidates, extractCandidates, type CaptureCandidate, type CaptureMode } from "../core/capture.js";
 import { readSessionLogs, type SessionLog } from "../core/session-log.js";
 import { openDatabase } from "../storage/sqlite.js";
 import type { ScopeSpec } from "../core/scope.js";
 
-type MessagePlan = { sessionId: string; statement: string; text: string };
+type MessagePlan = { sessionId: string; candidate: CaptureCandidate };
 
 function normalizeStatement(text: string): string {
   return text.replace(/\s+/g, "").toLowerCase();
@@ -50,6 +50,7 @@ function main(): void {
   const plans: MessagePlan[] = [];
   let scannedMessages = 0;
   let skippedEmpty = 0;
+  let duplicates = 0;
 
   for (const log of logs) {
     for (const message of log.messages) {
@@ -61,9 +62,12 @@ function main(): void {
       }
       for (const candidate of candidates) {
         const key = normalizeStatement(candidate.statement);
-        if (seen.has(key)) continue;
+        if (seen.has(key)) {
+          duplicates += 1;
+          continue;
+        }
         seen.add(key);
-        plans.push({ sessionId: log.id, statement: candidate.statement, text: message.text });
+        plans.push({ sessionId: log.id, candidate });
       }
     }
   }
@@ -74,11 +78,12 @@ function main(): void {
     messages_scanned: scannedMessages,
     messages_without_candidates: skippedEmpty,
     unique_candidates: plans.length,
+    duplicates_skipped: duplicates,
     scope: scope ?? "user"
   };
 
   if (!apply) {
-    console.log(JSON.stringify({ ...summary, sample: plans.slice(0, 10).map((plan) => plan.statement) }, null, 2));
+    console.log(JSON.stringify({ ...summary, sample: plans.slice(0, 10).map((plan) => plan.candidate.statement) }, null, 2));
     return;
   }
 
@@ -90,25 +95,19 @@ function main(): void {
   let index = 0;
   for (const plan of plans) {
     index += 1;
-    // 同一段文本可能产生多条候选，这里按语句重放捕获（captureText 会自行再抽一次，
-    // 因此只喂原文、只统计与这句匹配的那条结果）。
-    const result = captureText(db, plan.text, {
+    // 直接落"已抽好的候选"：不再重放整段原文，因此不会被 captureText 的
+    // per-call 上限二次截断，也不会把截断误报成规则过滤。
+    const result = captureCandidates(db, [plan.candidate], {
       mode,
       session: `backfill:${plan.sessionId}`,
       scope
     });
-    const wanted = result.outcomes.find(
-      (outcome) => normalizeStatement(outcome.statement) === normalizeStatement(plan.statement)
-    );
-    if (!wanted) {
-      // 该句在本次调用里被上限截断或被过滤，计入 drop 并记录原因。
+    const outcome = result.outcomes[0];
+    if (!outcome || outcome.disposition === "drop") {
       totals.drop += 1;
-      failures.push({ statement: plan.statement, reason: "not captured in this call (limit or filter)" });
-    } else if (wanted.disposition === "drop") {
-      totals.drop += 1;
-      failures.push({ statement: plan.statement, reason: wanted.reason ?? "filtered" });
+      failures.push({ statement: plan.candidate.statement, reason: outcome?.reason ?? "capture failed" });
     } else {
-      totals[wanted.disposition] += 1;
+      totals[outcome.disposition] += 1;
     }
     if (index % 50 === 0) console.error(`… 已处理 ${index}/${plans.length}`);
   }
@@ -123,4 +122,9 @@ function main(): void {
   );
 }
 
-main();
+try {
+  main();
+} catch (error) {
+  console.error(String(error instanceof Error ? error.message : error));
+  process.exitCode = 1;
+}

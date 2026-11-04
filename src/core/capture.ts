@@ -49,6 +49,8 @@ export type CaptureResult = {
   merged: number;
   deferred: number;
   dropped: number;
+  /** 抽到但因 per-call 上限未处理的条数（captureText 专属；回填应为 0）。 */
+  skipped_by_limit: number;
   outcomes: CaptureOutcome[];
 };
 
@@ -187,29 +189,28 @@ export function captureLimit(mode: CaptureMode): number {
   return 0;
 }
 
+export type CaptureOptions = {
+  mode?: CaptureMode;
+  session?: string;
+  scope?: RememberInput["scope"];
+  parentHubs?: string[];
+};
+
 /**
- * 把候选落库并回报四态。
+ * 把**已经抽好的候选**落库并回报四态。
  *
- * 判定依据复用 `remember` 的返回：
- * - 节点已存在（同 id）        → `merge`（幂等复用，不新建）
- * - 自动写入了 supersedes 边    → `accept` + `superseded`
- * - 产生了待裁决冲突提案        → `defer`
- * - 其余                        → `accept`
+ * 与 captureText 的分工：captureText 负责"从一段话里抽"，本函数负责"把抽出来的
+ * 每一条都写进去"。回填必须用本函数——否则按候选重放整段原文时，`captureText`
+ * 会再次按 limit 截断，第 3 条及之后的候选永远写不进去，还会被误记成规则过滤。
  */
-export function captureText(
+export function captureCandidates(
   db: NexusDatabase,
-  text: string,
-  options: { mode?: CaptureMode; session?: string; scope?: RememberInput["scope"]; parentHubs?: string[] } = {}
+  candidates: CaptureCandidate[],
+  options: CaptureOptions = {}
 ): CaptureResult {
   const mode = options.mode ?? "light";
-  const limit = captureLimit(mode);
   const outcomes: CaptureOutcome[] = [];
 
-  if (limit === 0) {
-    return { mode, accepted: 0, merged: 0, deferred: 0, dropped: 0, outcomes };
-  }
-
-  const candidates = extractCandidates(text, mode).slice(0, limit);
   for (const candidate of candidates) {
     try {
       const result = remember(
@@ -252,8 +253,39 @@ export function captureText(
     merged: outcomes.filter((outcome) => outcome.disposition === "merge").length,
     deferred: outcomes.filter((outcome) => outcome.disposition === "defer").length,
     dropped: outcomes.filter((outcome) => outcome.disposition === "drop").length,
+    skipped_by_limit: 0,
     outcomes
   };
+}
+
+/**
+ * 从一段消息里抽候选并落库。
+ *
+ * 判定依据复用 `remember` 的返回：
+ * - 节点已存在（同 id）        → `merge`（幂等复用，不新建）
+ * - 自动写入了 supersedes 边    → `accept` + `superseded`
+ * - 产生了待裁决冲突提案        → `defer`
+ * - 其余                        → `accept`
+ *
+ * `skipped_by_limit` 如实报告"抽到了但因 per-call 上限没处理"的条数；回填应改用
+ * `captureCandidates` 逐条落库，避免这部分被静默吞掉。
+ */
+export function captureText(
+  db: NexusDatabase,
+  text: string,
+  options: CaptureOptions = {}
+): CaptureResult {
+  const mode = options.mode ?? "light";
+  const limit = captureLimit(mode);
+
+  if (limit === 0) {
+    return { mode, accepted: 0, merged: 0, deferred: 0, dropped: 0, skipped_by_limit: 0, outcomes: [] };
+  }
+
+  const all = extractCandidates(text, mode);
+  const selected = all.slice(0, limit);
+  const result = captureCandidates(db, selected, options);
+  return { ...result, skipped_by_limit: Math.max(0, all.length - selected.length) };
 }
 
 /** 一行人类可读的收据（插件日志/面板复用）。 */
@@ -273,5 +305,8 @@ export function formatCaptureReceipt(result: CaptureResult): string {
     const id = outcome.id ? ` ${outcome.id}` : "";
     return `${label}${id}`;
   });
+  if (result.skipped_by_limit > 0) {
+    parts.push(`另有 ${result.skipped_by_limit} 条超出单轮上限，未处理`);
+  }
   return parts.join("；");
 }
