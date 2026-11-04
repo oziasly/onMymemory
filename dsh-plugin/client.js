@@ -32,30 +32,48 @@ window.__ModuleLoader__.load({
     const PACKAGE_NAME = "nexusmemory-dsh";
     const PANEL_ID = "nexusmemory";
     const API = { proposals: "/nexus/api/proposals", decide: "/nexus/api/decide", stats: "/nexus/stats" };
-    const SNAPSHOT_PATH = "/nexus/report";
+    const TOKEN_KEY = "nexusmemory.reportToken";
 
     /** 每种提议类型对应的人可点的动作。服务端用 decideProposal / dismissProposal 执行。 */
     const ACTIONS = {
       form_procedure: [
         { action: "approve_procedure", label: "批准为过程", primary: true },
-        { action: "dismiss", label: "忽略" }
+        { action: "dismiss_procedure", label: "忽略" }
       ],
       form_observation: [
         { action: "approve_observation", label: "批准为信念", primary: true },
-        { action: "dismiss", label: "忽略" }
+        { action: "dismiss_observation", label: "忽略" }
       ],
       refine_observation: [
         { action: "approve_observation", label: "更新信念", primary: true },
-        { action: "dismiss", label: "忽略" }
+        { action: "refute_observation", label: "判为不成立" },
+        { action: "dismiss_observation", label: "忽略" }
       ],
       merge_nodes: [
         { action: "approve_merge", label: "合并", primary: true },
+        { action: "alias_absorb", label: "并作别名" },
         { action: "keep_independent", label: "保持独立" }
       ],
       conflict_review: [
         { action: "keep_contradiction", label: "判为矛盾", primary: true },
         { action: "supersede", label: "后者取代前者" },
-        { action: "dismiss", label: "忽略" }
+        { action: "dismiss_conflict", label: "不是一回事" }
+      ],
+      suggest_anchor: [
+        { action: "approve_anchor", label: "建成锚点", primary: true },
+        { action: "dismiss_anchor", label: "忽略" }
+      ],
+      decay_review: [
+        { action: "accept_relation", label: "确认关系", primary: true },
+        { action: "downgrade_relation", label: "降权" },
+        { action: "delete_relation", label: "删边" },
+        { action: "dismiss", label: "暂不处理" }
+      ],
+      relation_review: [
+        { action: "accept_relation", label: "确认关系", primary: true },
+        { action: "downgrade_relation", label: "降权" },
+        { action: "delete_relation", label: "删边" },
+        { action: "dismiss", label: "暂不处理" }
       ]
     };
 
@@ -64,8 +82,39 @@ window.__ModuleLoader__.load({
       form_observation: "信念成型",
       refine_observation: "信念更新",
       merge_nodes: "重复合并",
-      conflict_review: "冲突裁决"
+      conflict_review: "冲突裁决",
+      suggest_anchor: "锚点建议",
+      decay_review: "关系衰减",
+      relation_review: "关系复核"
     };
+
+    function readStoredToken() {
+      try {
+        return window.localStorage.getItem(TOKEN_KEY) || "";
+      } catch {
+        return "";
+      }
+    }
+
+    function storeToken(token) {
+      try {
+        if (token) window.localStorage.setItem(TOKEN_KEY, token);
+        else window.localStorage.removeItem(TOKEN_KEY);
+      } catch {
+        // 隐私模式下 localStorage 可能不可用；本次会话仍用内存值。
+      }
+    }
+
+    function tokenFromUrl() {
+      try {
+        return new URLSearchParams(window.location.search).get("token") || "";
+      } catch {
+        return "";
+      }
+    }
+
+    let panelToken = tokenFromUrl() || readStoredToken();
+    if (tokenFromUrl()) storeToken(panelToken);
 
     const s = {
       page: {
@@ -115,21 +164,83 @@ window.__ModuleLoader__.load({
         cursor: "pointer"
       },
       error: { fontSize: "12.5px", color: "#e5534b" },
-      empty: { fontSize: "13px", opacity: 0.6 }
+      empty: { fontSize: "13px", opacity: 0.6 },
+      detail: { fontSize: "12.5px", opacity: 0.82, lineHeight: 1.55, wordBreak: "break-word" },
+      input: {
+        font: "inherit",
+        fontSize: "12.5px",
+        padding: "4px 10px",
+        borderRadius: "7px",
+        border: "1px solid rgba(128,128,128,.45)",
+        background: "transparent",
+        color: "inherit",
+        minWidth: "180px"
+      }
     };
 
     function request(url, init) {
-      return fetch(url, init).then(async (response) => {
+      const options = Object.assign({ credentials: "same-origin" }, init || {});
+      options.headers = Object.assign({}, (init && init.headers) || {});
+      if (panelToken) options.headers["x-nexus-token"] = panelToken;
+      return fetch(url, options).then(async (response) => {
         const text = await response.text();
         let data = null;
         try {
           data = text ? JSON.parse(text) : null;
         } catch {
-          throw new Error(`服务端返回了非 JSON（HTTP ${String(response.status)}）`);
+          throw new Error(`服务端返回了非 JSON（HTTP ${String(response.status)}${panelToken ? "" : "；若已暴露到公网，请配置 reportToken"}）`);
         }
-        if (!response.ok) throw new Error(data && data.error ? data.error : `HTTP ${String(response.status)}`);
+        if (!response.ok) {
+          const message = data && data.error ? data.error : `HTTP ${String(response.status)}`;
+          const hint = data && data.hint ? `（${data.hint}）` : "";
+          const error = new Error(`${message}${hint}`);
+          error.status = response.status;
+          error.hint = data && data.hint ? data.hint : "";
+          throw error;
+        }
         return data;
       });
+    }
+
+    /** 把服务端裁剪后的 detail 渲染成人类可读的几行，避免"只看类型猜内容"。 */
+    function detailLines(item) {
+      const d = item.detail;
+      if (!d) return [];
+      if (d.kind === "merge") {
+        const score = typeof d.score === "number" ? ` · 相似度 ${d.score.toFixed(2)}` : "";
+        return [`${String(d.new_name || "新节点")} → ${String(d.existing_name || "既有节点")}${score}`];
+      }
+      if (d.kind === "conflict") {
+        return [
+          `节点：${String(d.source_name || "?")} ↔ ${String(d.target_name || "?")}`,
+          `槽位：${String(d.slot || "?")}`,
+          `新值：${String(d.new_value || "—")}`,
+          `旧值：${String(d.existing_value || "—")}`
+        ];
+      }
+      if (d.kind === "anchor") {
+        const ids = Array.isArray(d.node_ids) ? d.node_ids.map(String) : [];
+        return [
+          `共现 ${String(d.cooccurrence_count ?? "?")} 次：${ids.join("、") || "（无节点）"}`,
+          `建议名称：${String(d.suggested_anchor_name || "?")}`
+        ];
+      }
+      if (d.kind === "decay") {
+        return [
+          `${String(d.source || "?")} —${String(d.relation_type || "?")}→ ${String(d.target || "?")}`,
+          `置信 ${String(d.confidence ?? "?")} · 权重 ${String(d.weight ?? "?")}${d.suggestion ? ` · ${String(d.suggestion)}` : ""}`
+        ];
+      }
+      if (d.kind === "observation") {
+        const lines = [String(d.statement || "")];
+        if (d.existing_observation_id) lines.push(`更新既有观察：${String(d.existing_observation_id)}`);
+        if (d.evidence_count) lines.push(`证据 ${String(d.evidence_count)} 条`);
+        return lines.filter(Boolean);
+      }
+      if (d.kind === "procedure") {
+        return [`会话：${String(d.session_id || "?")}`, `标题：${String(d.title || "?")}`];
+      }
+      return [];
     }
 
     function MemoryPanel() {
@@ -137,6 +248,8 @@ window.__ModuleLoader__.load({
       const [pending, setPending] = react.useState(null);
       const [error, setError] = react.useState(null);
       const [busyId, setBusyId] = react.useState(null);
+      const [tokenDraft, setTokenDraft] = react.useState(panelToken);
+      const [needsToken, setNeedsToken] = react.useState(false);
 
       const load = react.useCallback(() => {
         let alive = true;
@@ -148,7 +261,9 @@ window.__ModuleLoader__.load({
             setError(null);
           })
           .catch((e) => {
-            if (alive) setError(`读取失败：${String(e && e.message ? e.message : e)}`);
+            if (!alive) return;
+            if (e && e.status === 403) setNeedsToken(true);
+            setError(`读取失败：${String(e && e.message ? e.message : e)}`);
           });
         return () => {
           alive = false;
@@ -169,8 +284,23 @@ window.__ModuleLoader__.load({
             setError(null);
             request(API.stats).then(setStats).catch(() => {});
           })
-          .catch((e) => setError(`裁决失败：${String(e && e.message ? e.message : e)}`))
+          .catch((e) => {
+            if (e && e.status === 403) setNeedsToken(true);
+            setError(`裁决失败：${String(e && e.message ? e.message : e)}`);
+          })
           .finally(() => setBusyId(null));
+      };
+
+      const saveToken = () => {
+        panelToken = tokenDraft.trim();
+        storeToken(panelToken);
+        setNeedsToken(false);
+        load();
+      };
+
+      const snapshotUrl = () => {
+        const base = (stats && stats.panel) || "/nexus/report";
+        return panelToken ? `${base}?token=${encodeURIComponent(panelToken)}` : base;
       };
 
       const cards = (pending || []).map((item) => {
@@ -187,6 +317,9 @@ window.__ModuleLoader__.load({
           ),
           react.createElement("div", { style: s.subject }, item.subject || item.id),
           item.reason ? react.createElement("div", { style: s.reason }, item.reason) : null,
+          detailLines(item).map((line, index) =>
+            react.createElement("div", { key: `detail-${String(index)}`, style: s.detail }, line)
+          ),
           react.createElement(
             "div",
             { style: s.row },
@@ -236,10 +369,24 @@ window.__ModuleLoader__.load({
           react.createElement("button", { type: "button", style: s.btn, onClick: load }, "刷新"),
           react.createElement(
             "button",
-            { type: "button", style: s.btn, onClick: () => window.open(SNAPSHOT_PATH, "_blank", "noopener") },
+            { type: "button", style: s.btn, onClick: () => window.open(snapshotUrl(), "_blank", "noopener") },
             "打开完整快照"
           )
         ),
+        needsToken
+          ? react.createElement(
+              "div",
+              { style: s.row },
+              react.createElement("input", {
+                type: "password",
+                style: s.input,
+                placeholder: "面板令牌（reportToken）",
+                value: tokenDraft,
+                onChange: (event) => setTokenDraft(event.target.value)
+              }),
+              react.createElement("button", { type: "button", style: s.btn, onClick: saveToken }, "保存令牌")
+            )
+          : null,
         error ? react.createElement("div", { style: s.error }, error) : null,
         pending === null
           ? react.createElement("div", { style: s.empty }, "读取中…")

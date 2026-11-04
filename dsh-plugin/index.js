@@ -26,8 +26,9 @@ import { fileURLToPath } from "node:url";
 import { dispatchTool, toolDefinitions } from "../dist/src/server/tools.js";
 import { facadeToolDefinitions } from "../dist/src/server/facade.js";
 import { ensureStorageDirs } from "../dist/src/config.js";
-import { decideProposal, dismissProposal, listProposals } from "../dist/src/core/proposals.js";
+import { decideProposal, dismissProposal, listProposals, summarizeProposal } from "../dist/src/core/proposals.js";
 import { openDatabase } from "../dist/src/storage/sqlite.js";
+import { checkReadAuth, checkWriteAuth } from "../dist/src/server/panel-auth.js";
 
 export const name = "nexusmemory";
 export const inject = ["tools", "systemPrompt"];
@@ -37,6 +38,19 @@ const DIST_ENTRY = join(HERE, "..", "dist", "src", "server", "tools.js");
 const APPLY_ERROR_LOG = join(homedir(), ".dsh", "logs", "nexusmemory-apply-error.log");
 const DIAG_LOG =
   process.env.NEXUS_DIAG_LOG ?? join(homedir(), ".dsh", "logs", "nexusmemory-diag.log");
+
+/**
+ * 面板 API 的固定前缀。
+ *
+ * 快照页可以由 reportPath 改，但 API 必须有一个客户端可预测的地址；
+ * 之前服务端按 reportPath 推导、客户端写死 /nexus，改一个配置就两边对不上。
+ */
+const API_BASE = "/nexus";
+const PANEL_PATHS = {
+  stats: `${API_BASE}/stats`,
+  proposals: `${API_BASE}/api/proposals`,
+  decide: `${API_BASE}/api/decide`
+};
 
 /** 把装配期的事实写进文件：宿主 stdout 常常看不到，排障只能靠落盘。 */
 /**
@@ -117,7 +131,9 @@ function normalizeConfig(raw) {
     reportPath: typeof config.reportPath === "string" && config.reportPath.startsWith("/")
       ? config.reportPath
       : "/nexus/report",
-    reportToken: config.reportToken ? String(config.reportToken) : undefined,
+    reportToken: config.reportToken ? String(config.reportToken).trim() || undefined : undefined,
+    // 未配置 token 时是否允许本机写（默认允许，保持本地可用；远程始终要 token）。
+    reportAllowLocalWrites: config.reportAllowLocalWrites !== false,
     toolTimeoutMs,
     injectMemory: config.injectMemory !== false,
     injectBudget,
@@ -447,27 +463,41 @@ async function applyPlugin(ctx, rawConfig) {
         if (Date.now() - cached.at < 5000 && cached.html) return cached.html;
         reportModule ??= await import("../dist/src/core/report.js");
         const { buildReport } = reportModule;
-        const db = openDatabase();
-        try {
-          const { html } = buildReport(db);
-          cached = { at: Date.now(), html };
-          return html;
-        } finally {
-          db.close();
-        }
+        const { html } = buildReport(getDb());
+        cached = { at: Date.now(), html };
+        return html;
+      };
+
+      const authOptions = {
+        token: config.reportToken,
+        allowLocalWrites: config.reportAllowLocalWrites
+      };
+      const sendJson = (res, status, payload) => {
+        res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        res.end(JSON.stringify(payload));
+      };
+      const readGate = (req, res) => {
+        const result = checkReadAuth(req, req.url, authOptions);
+        if (result.ok) return true;
+        sendJson(res, result.status, { error: result.error, hint: result.hint });
+        return false;
+      };
+      const writeGate = (req, res) => {
+        const result = checkWriteAuth(req, req.url, authOptions);
+        if (result.ok) return true;
+        sendJson(res, result.status, { error: result.error, hint: result.hint });
+        return false;
       };
 
       const disposeReport = webServer.register({
         kind: "exact",
         path: config.reportPath,
         handler: async (req, res) => {
-          if (config.reportToken) {
-            const url = new URL(req.url ?? "/", "http://localhost");
-            if (url.searchParams.get("token") !== config.reportToken) {
-              res.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
-              res.end("需要 ?token=<reportToken>");
-              return;
-            }
+          const result = checkReadAuth(req, req.url, authOptions);
+          if (!result.ok) {
+            res.writeHead(result.status, { "content-type": "text/plain; charset=utf-8" });
+            res.end(result.hint ?? result.error);
+            return;
           }
           if (req.method !== "GET" && req.method !== "HEAD") {
             res.writeHead(405, { allow: "GET, HEAD" });
@@ -489,46 +519,32 @@ async function applyPlugin(ctx, rawConfig) {
       });
       if (typeof disposeReport === "function") disposers.push(disposeReport);
 
-      const statsPath = `${config.reportPath.replace(/\/report$/, "")}/stats`;
+      // 统计：面板与外部探活共用；路径固定，客户端无需知道 reportPath。
       const disposeStats = webServer.register({
         kind: "exact",
-        path: statsPath,
+        path: PANEL_PATHS.stats,
         handler: (req, res) => {
-          if (config.reportToken) {
-            const url = new URL(req.url ?? "/", "http://localhost");
-            if (url.searchParams.get("token") !== config.reportToken) {
-              res.writeHead(403, { "content-type": "application/json; charset=utf-8" });
-              res.end(JSON.stringify({ error: "forbidden" }));
-              return;
-            }
-          }
+          if (!readGate(req, res)) return;
           try {
-            const db = openDatabase();
-            try {
-              const count = (sql) => Number(db.prepare(sql).get()?.c ?? 0);
-              res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-              res.end(
-                JSON.stringify({
-                  nodes: count("SELECT COUNT(*) c FROM nodes"),
-                  observations: count("SELECT COUNT(*) c FROM nodes WHERE type = 'observation'"),
-                  procedures: count("SELECT COUNT(*) c FROM nodes WHERE type = 'procedure'"),
-                  pending: count("SELECT COUNT(*) c FROM proposals WHERE status = 'pending'"),
-                  root: (() => {
-                    try {
-                      return ensureStorageDirs().root;
-                    } catch {
-                      return config.storageRoot ?? "(unknown)";
-                    }
-                  })(),
-                  panel: config.reportPath
-                })
-              );
-            } finally {
-              db.close();
-            }
+            const db = getDb();
+            const count = (sql) => Number(db.prepare(sql).get()?.c ?? 0);
+            sendJson(res, 200, {
+              nodes: count("SELECT COUNT(*) c FROM nodes"),
+              observations: count("SELECT COUNT(*) c FROM nodes WHERE type = 'observation'"),
+              procedures: count("SELECT COUNT(*) c FROM nodes WHERE type = 'procedure'"),
+              pending: count("SELECT COUNT(*) c FROM proposals WHERE status = 'pending'"),
+              root: (() => {
+                try {
+                  return ensureStorageDirs().root;
+                } catch {
+                  return config.storageRoot ?? "(unknown)";
+                }
+              })(),
+              panel: config.reportPath,
+              auth: config.reportToken ? "token" : "local"
+            });
           } catch (error) {
-            res.writeHead(500, { "content-type": "application/json; charset=utf-8" });
-            res.end(JSON.stringify({ error: String(error?.message ?? error) }));
+            sendJson(res, 500, { error: String(error?.message ?? error) });
           }
         }
       });
@@ -555,51 +571,18 @@ async function applyPlugin(ctx, rawConfig) {
           req.on("error", reject);
         });
 
-      const guardToken = (req, res) => {
-        if (!config.reportToken) return true;
-        const url = new URL(req.url ?? "/", "http://localhost");
-        if (url.searchParams.get("token") === config.reportToken) return true;
-        res.writeHead(403, { "content-type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify({ error: "forbidden" }));
-        return false;
-      };
-
-      // 待裁决队列：面板的数据源
+      // 待裁决队列：面板的数据源。详细字段由 summarizeProposal 统一裁剪。
       const disposeProposals = webServer.register({
         kind: "exact",
-        path: `${config.reportPath.replace(/\/report$/, "")}/api/proposals`,
+        path: PANEL_PATHS.proposals,
         handler: (req, res) => {
-          if (!guardToken(req, res)) return;
+          if (!readGate(req, res)) return;
           try {
-            const db = openDatabase();
-            try {
-              const rows = listProposals("pending", db);
-              res.writeHead(200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-              res.end(
-                JSON.stringify({
-                  pending: rows.map((proposal) => ({
-                    id: proposal.id,
-                    type: proposal.type,
-                    created_at: proposal.created_at,
-                    subject:
-                      proposal.payload.subject ??
-                      proposal.payload.title ??
-                      proposal.payload.source_name ??
-                      proposal.payload.source_id ??
-                      proposal.payload.name ??
-                      null,
-                    reason: proposal.payload.reason ?? null,
-                    steps: Array.isArray(proposal.payload.steps) ? proposal.payload.steps.length : null,
-                    proof_count: proposal.payload.proof_count ?? null
-                  }))
-                })
-              );
-            } finally {
-              db.close();
-            }
+            sendJson(res, 200, {
+              pending: listProposals("pending", getDb()).map(summarizeProposal)
+            });
           } catch (error) {
-            res.writeHead(500, { "content-type": "application/json; charset=utf-8" });
-            res.end(JSON.stringify({ error: String(error?.message ?? error) }));
+            sendJson(res, 500, { error: String(error?.message ?? error) });
           }
         }
       });
@@ -608,17 +591,10 @@ async function applyPlugin(ctx, rawConfig) {
       // 裁决：POST {id, action}。action 由人点按钮决定，服务端只做校验与执行。
       const disposeDecide = webServer.register({
         kind: "exact",
-        path: `${config.reportPath.replace(/\/report$/, "")}/api/decide`,
+        path: PANEL_PATHS.decide,
         handler: async (req, res) => {
-          if (!guardToken(req, res)) return;
-          const send = (status, payload) => {
-            res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-            res.end(JSON.stringify(payload));
-          };
-          if (req.method !== "POST") {
-            send(405, { error: "POST required" });
-            return;
-          }
+          if (!writeGate(req, res)) return;
+          const send = (status, payload) => sendJson(res, status, payload);
           try {
             const body = await readJsonBody(req);
             const id = String(body.id ?? "");
@@ -627,18 +603,14 @@ async function applyPlugin(ctx, rawConfig) {
               send(400, { error: "id and action are required" });
               return;
             }
-            const db = openDatabase();
-            try {
-              const decided = action === "dismiss" ? dismissProposal(id, db) : decideProposal(id, action, db);
-              send(200, {
-                ok: true,
-                id: decided.id,
-                status: decided.status,
-                pending: listProposals("pending", db).length
-              });
-            } finally {
-              db.close();
-            }
+            const db = getDb();
+            const decided = action === "dismiss" ? dismissProposal(id, db) : decideProposal(id, action, db);
+            send(200, {
+              ok: true,
+              id: decided.id,
+              status: decided.status,
+              pending: listProposals("pending", db).length
+            });
           } catch (error) {
             send(400, { error: String(error?.message ?? error) });
           }

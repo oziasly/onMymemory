@@ -6,21 +6,24 @@
 
 ## 前置
 
+- Node.js **22.15+**（会话日志与 zstd 能力）
+- 先构建：
+
 ```bash
-cd /Users/oziaslyz/Documents/onMymemory
-npm run build     # 生成 dist/src/server/tools.js（插件依赖它）
+cd ~/Documents/onMymemory
+npm run build     # 生成 dist/src/server/tools.js 与 dist/src/server/panel-auth.js（插件依赖它们）
 ```
 
 ## 开发模式启用（无需 pnpm）
 
 ```bash
-dsh web --patch /Users/oziaslyz/Documents/onMymemory/dsh-plugin/cordis.patch.dev.yml
+dsh web --patch ~/Documents/onMymemory/dsh-plugin/cordis.patch.dev.yml
 ```
 
 启动日志应出现：
 
 ```
-[nexusmemory] registered 20 tools (storage: /Users/oziaslyz/Documents/onMymemory)
+[nexusmemory] 6 tools (facade) · inject=600tok · capture=light · memory=~/Documents/onMymemory
 ```
 
 然后让模型调用，如 *"用 search_nodes 搜索 yellow light"*。
@@ -28,7 +31,7 @@ dsh web --patch /Users/oziaslyz/Documents/onMymemory/dsh-plugin/cordis.patch.dev
 ## 安装为 bundle（需要 pnpm）
 
 ```bash
-dsh plugin --profile web add /Users/oziaslyz/Documents/onMymemory/dsh-plugin
+dsh plugin --profile web add ~/Documents/onMymemory/dsh-plugin
 ```
 
 bundle 的 `cordis.patch.yml` 按包名 `nexusmemory-dsh` 引用插件；`--patch`
@@ -52,9 +55,9 @@ agent.cordis.yml`，或 `$DSH_HOME/.agent-presets/<id>/agent.cordis.yml`）每�
 
 ```yaml
 - id: nexusmemory
-  name: /Users/oziaslyz/Documents/onMymemory/dsh-plugin/index.js
+  name: ~/Documents/onMymemory/dsh-plugin/index.js
   config:
-    storageRoot: /Users/oziaslyz/Documents/onMymemory
+    storageRoot: ~/Documents/onMymemory
 ```
 
 ## 配置
@@ -64,7 +67,26 @@ agent.cordis.yml`，或 `$DSH_HOME/.agent-presets/<id>/agent.cordis.yml`）每�
 | `storageRoot` | `NEXUS_ROOT` 或 dsh 工作目录 | NexusMemory 存储根（含 `storage/`） |
 | `toolTimeoutMs` | 60000 | 单工具执行超时（毫秒） |
 | `project` | 无 | 当前项目 id（如 `nexusmemory`）。声明后引导模型用 `scope: "project:<pid>"` 检索、用 `projects/<pid>/` 前缀沉淀项目知识 |
-| `mode` | `facade` | 工具注册模式。`facade`（默认）只注册 6 个精简门面工具（`nexus_query`/`nexus_remember`/`nexus_write`/`nexus_review`/`nexus_ingest`/`nexus_maintain`），降低模型上下文占用约 32%；`full` 注册全部 21 个 |
+| `mode` | `facade` | 工具注册模式。`facade`（默认）只注册 6 个精简门面工具（`nexus_query`/`nexus_remember`/`nexus_write`/`nexus_review`/`nexus_ingest`/`nexus_maintain`）；`full` 注册全部 22 个 |
+| `projectFromWorkspace` | `true` | 从会话 cwd 推导项目 id（只采用已存在的项目平面） |
+| `projectMap` | 无 | 目录名 → 项目 id 的显式映射，如 `{ onMymemory: nexusmemory }` |
+| `injectMemory` | `true` | 每轮注入相关记忆块 |
+| `injectBudget` | 600 | 注入块 token 预算（100..4000） |
+| `injectMaxNodes` | 6 | 注入块最多展开的节点数 |
+| `capture` | `light` | 自动捕获：`off` / `light`（只认显式指令）/ `eager`（额外认槽位事实） |
+| `report` | `true` | 通过宿主 web 服务器提供面板与快照页 |
+| `reportPath` | `/nexus/report` | **快照页**路径；API 固定为 `/nexus/api/*` 与 `/nexus/stats`，不随它变化 |
+| `reportToken` | 无 | 面板令牌。设置后所有读写都必须带 `x-nexus-token`（或快照页 `?token=`） |
+| `reportAllowLocalWrites` | `true` | 未设置 token 时是否允许本机写；远程/反代请求始终要求 token |
+| `log` | `true` | 插件日志 |
+
+### 面板安全边界
+
+- **本机**（回环地址且无 `X-Forwarded-For` / `Forwarded` / `CF-Connecting-IP`）：默认允许读和写，本地侧边栏开箱可用。
+- **远程/反代/隧道**：没有 `reportToken` 时读写都返回 403；设置 token 后，读写在请求头 `x-nexus-token` 中携带它。
+- 写接口额外校验 `Origin` 与 `Host` 一致、`Sec-Fetch-Site` 不是 `cross-site`、`Content-Type: application/json`，挡掉跨站 CSRF。
+- `reportPath` 只改快照页；面板 API 固定 `/nexus/api/proposals`、`/nexus/api/decide`、`/nexus/stats`。
+- 公网部署请**同时**设置 `reportToken` 与宿主自己的访问密码；token 只保护面板路由，不保护 DSH 主界面。
 
 ## 作用域（用户级 / 项目级）
 
