@@ -27,6 +27,7 @@ import { dispatchTool, toolDefinitions } from "../dist/src/server/tools.js";
 import { facadeToolDefinitions } from "../dist/src/server/facade.js";
 import { ensureStorageDirs } from "../dist/src/config.js";
 import { decideProposal, dismissProposal, listProposals } from "../dist/src/core/proposals.js";
+import { openDatabase } from "../dist/src/storage/sqlite.js";
 
 export const name = "nexusmemory";
 export const inject = ["tools", "systemPrompt"];
@@ -246,6 +247,14 @@ async function applyPlugin(ctx, rawConfig) {
     process.env.NEXUS_ROOT = config.storageRoot;
   }
 
+  // 插件在整个生命周期里复用一个连接：refresh / capture / 面板路由都走它。
+  // 旧实现每个事件 openDatabase() 一次且从不 close，实测 100 次 = +199 个 fd。
+  let sharedDb = null;
+  const getDb = () => {
+    if (!sharedDb) sharedDb = openDatabase();
+    return sharedDb;
+  };
+
   const disposers = [];
   const defs = config.mode === "full" ? toolDefinitions : facadeToolDefinitions;
   diag(
@@ -293,7 +302,6 @@ async function applyPlugin(ctx, rawConfig) {
 
   if (config.injectMemory) {
     const { buildMemoryBlock } = await import("../dist/src/core/injection.js");
-    const { openDatabase } = await import("../dist/src/storage/sqlite.js");
     const { deriveProjectId } = await import("../dist/src/core/workspace.js");
 
     /**
@@ -335,7 +343,7 @@ async function applyPlugin(ctx, rawConfig) {
 
     const runRefresh = async (query) => {
       try {
-        const block = buildMemoryBlock(openDatabase(), query, {
+        const block = buildMemoryBlock(getDb(), query, {
           // 作用域每轮按会话工作区解析（见 resolveScope）。
           scope: currentScope?.scope,
           projectId: currentScope?.projectId,
@@ -346,7 +354,7 @@ async function applyPlugin(ctx, rawConfig) {
           // 查询没命中时也要有"项目在还是不在"的信息：用空查询重建一次
           // （buildMemoryBlock 会给项目行 + 条目数），否则整块会消失。
           if (currentScope?.projectId) {
-            const profileOnly = buildMemoryBlock(openDatabase(), "", {
+            const profileOnly = buildMemoryBlock(getDb(), "", {
               scope: currentScope.scope,
               projectId: currentScope.projectId,
               budgetTokens: config.injectBudget,
@@ -714,7 +722,7 @@ async function applyPlugin(ctx, rawConfig) {
       if (seenCapture.has(key)) return;
       seenCapture.add(key);
       try {
-        const result = captureModule.captureText(openDatabase(), text, {
+        const result = captureModule.captureText(getDb(), text, {
           mode: config.capture,
           session: sessionId,
           scope: currentScope?.scope ?? "user"
@@ -749,8 +757,7 @@ async function applyPlugin(ctx, rawConfig) {
         const text = userMessageText(event).trim();
         if (!text) return;
         // 每轮按会话的工作区刷新作用域（同一进程里可能切换工作区）。
-        const db = openDatabase();
-        currentScope = resolveScope(session, db);
+        currentScope = resolveScope(session, getDb());
         if (diagEventCount <= 3) diag(`resolved: pid=${currentScope?.projectId ?? "-"} scope=${currentScope?.scope ?? "-"}`);
         refresh(text.slice(0, 200));
         capture(text, String(session?.id ?? "default"));
@@ -773,6 +780,15 @@ async function applyPlugin(ctx, rawConfig) {
         } catch {
           // 忽略卸载期的重复释放
         }
+      }
+      // 先摘路由/事件，再关共享连接，避免回调打到已关闭的 db。
+      if (sharedDb) {
+        try {
+          sharedDb.close();
+        } catch {
+          // 已关闭/已卸载：忽略重复释放。
+        }
+        sharedDb = null;
       }
     };
   });
