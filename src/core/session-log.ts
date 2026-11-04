@@ -2,7 +2,7 @@
  * DSH 会话日志读取器（历史回填与过程提炼共用）。
  *
  * 日志在 `~/.dsh/sessions/<workspace>/<session>/session.v3.jsonl.zstd`
- * （也有 v4），zstd 压缩的 JSONL；Node 22+ 自带 `zlib.zstdDecompressSync`，
+ * （也有 v4），zstd 压缩的 JSONL；Node 22.15+ 自带 `zlib.zstdDecompressSync`，
  * 所以这里零第三方依赖。
  *
  * 只抽取两类东西：
@@ -43,6 +43,18 @@ export type SessionLog = {
 const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
 
 /**
+ * Node <22.15 没有 zlib zstd API；这里在入口给出可执行的错误，
+ * 而不是让 `readSessionLogs` 的 per-file catch 静默返回空数组。
+ */
+export function assertZstdSupport(): void {
+  if (typeof zlib.zstdDecompressSync !== "function" || typeof zlib.createZstdDecompress !== "function") {
+    throw new Error(
+      `NexusMemory 的会话日志需要 Node.js >=22.15（zlib zstd），当前是 ${process.version}；请升级 Node 或改用回填以外的方式。`
+    );
+  }
+}
+
+/**
  * 解压"追加写"的 zstd 文件。
  *
  * DSH 每追加一个事件就写一个独立 zstd frame，而 Node 的
@@ -52,6 +64,7 @@ const ZSTD_MAGIC = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
  * 兜底，保证不丢事件。
  */
 export function decompressAllFrames(buffer: Buffer): string {
+  assertZstdSupport();
   const starts: number[] = [];
   for (let i = 0; i <= buffer.length - 4; i += 1) {
     if (
@@ -242,6 +255,7 @@ export function readSessionLog(filePath: string): SessionLog {
 
 /** 读取全部日志；`limit` 限制份数（按文件修改时间从新到旧）。 */
 export function readSessionLogs(options: { root?: string; limit?: number } = {}): SessionLog[] {
+  assertZstdSupport();
   const files = listSessionLogs(options.root);
   const withTime = files.map((file) => {
     let mtime = 0;

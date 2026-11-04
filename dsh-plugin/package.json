@@ -5,6 +5,9 @@
   "type": "module",
   "description": "NexusMemory 的 DSH 插件：本地优先的长期记忆——每轮注入相关记忆、自动捕获你陈述的约定、并把冲突与新证据交给人裁决。",
   "main": "index.js",
+  "engines": {
+    "node": ">=22.15.0"
+  },
   "files": [
     "index.js",
     "client.js",

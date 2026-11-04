@@ -6,7 +6,7 @@ NexusMemory is a local-first MCP memory server built around OKF Markdown files, 
 
 ## Requirements
 
-- Node.js 20+
+- Node.js 22.15+ (session-log reading uses the zlib zstd APIs added in Node 22.15)
 - npm 10+
 - Git available on `PATH`
 
