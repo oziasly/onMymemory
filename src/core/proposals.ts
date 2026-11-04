@@ -6,7 +6,7 @@ import { normalizeText, nowIso, randomId } from "./ids.js";
 import { listOkfFiles, nodeIdToPath, readOkfNode, writeOkfNode, normalizeConnection } from "./okf.js";
 import { scopeSql, scopeOf, type ScopeSpec } from "./scope.js";
 import { applyObservation, refuteObservation } from "./observation.js";
-import { createNode } from "./evolution.js";
+import { createAnchor, createNode } from "./evolution.js";
 import { nodeExists, openDatabase, runTransaction, upsertNode, upsertProposal, type NexusDatabase } from "../storage/sqlite.js";
 import type { OkfConnection, OkfMetadata, Proposal } from "../types/schema.js";
 
@@ -601,6 +601,91 @@ function applyConflictEdge(db: NexusDatabase, proposal: Proposal, relation: stri
   }
 }
 
+/** 面板卡片所需的稳定字段：原始 payload 不直接外泄，按类型只给需要的细节。 */
+export type ProposalCard = {
+  id: string;
+  type: string;
+  created_at: string;
+  subject: string | null;
+  reason: string | null;
+  steps: number | null;
+  proof_count: number | null;
+  detail: Record<string, unknown> | null;
+};
+
+export function summarizeProposal(proposal: Proposal): ProposalCard {
+  const payload = proposal.payload ?? {};
+  const str = (value: unknown): string | null => (typeof value === "string" && value.trim() ? value : null);
+  const subject =
+    str(payload.subject) ??
+    str(payload.title) ??
+    str(payload.source_name) ??
+    str(payload.existing_name) ??
+    str(payload.suggested_anchor_name) ??
+    str(payload.source_id) ??
+    str(payload.name);
+
+  let detail: Record<string, unknown> | null = null;
+  if (proposal.type === "merge_nodes") {
+    detail = {
+      kind: "merge",
+      new_name: str(payload.new_name),
+      existing_name: str(payload.existing_name),
+      score: typeof payload.score === "number" ? payload.score : null
+    };
+  } else if (proposal.type === "conflict_review") {
+    detail = {
+      kind: "conflict",
+      source_name: str(payload.source_name),
+      target_name: str(payload.target_name),
+      slot: str(payload.slot),
+      new_value: str(payload.new_value),
+      existing_value: str(payload.existing_value)
+    };
+  } else if (proposal.type === "suggest_anchor") {
+    detail = {
+      kind: "anchor",
+      node_ids: Array.isArray(payload.node_ids) ? payload.node_ids.map(String) : [],
+      cooccurrence_count: payload.cooccurrence_count ?? null,
+      suggested_anchor_name: str(payload.suggested_anchor_name)
+    };
+  } else if (proposal.type === "decay_review" || proposal.type === "relation_review") {
+    detail = {
+      kind: "decay",
+      source: str(payload.source),
+      target: str(payload.target),
+      relation_type: str(payload.relation_type),
+      confidence: payload.confidence ?? null,
+      weight: payload.weight ?? null,
+      suggestion: str(payload.suggestion)
+    };
+  } else if (proposal.type === "form_observation" || proposal.type === "refine_observation") {
+    detail = {
+      kind: "observation",
+      statement: str(payload.statement),
+      existing_observation_id: str(payload.existing_observation_id),
+      evidence_count: Array.isArray(payload.evidence_ids) ? payload.evidence_ids.length : null
+    };
+  } else if (proposal.type === "form_procedure") {
+    detail = {
+      kind: "procedure",
+      title: str(payload.title),
+      session_id: str(payload.session_id)
+    };
+  }
+
+  return {
+    id: proposal.id,
+    type: proposal.type,
+    created_at: proposal.created_at,
+    subject,
+    reason: str(payload.reason),
+    steps: Array.isArray(payload.steps) ? payload.steps.length : null,
+    proof_count: typeof payload.proof_count === "number" ? payload.proof_count : null,
+    detail
+  };
+}
+
 export function decideProposal(id: string, action: string, db: NexusDatabase = openDatabase()): Proposal {
   const row = db.prepare("SELECT * FROM proposals WHERE id = ?").get(id) as Record<string, unknown> | undefined;
   if (!row) throw new Error(`Proposal not found: ${id}`);
@@ -708,6 +793,26 @@ export function decideProposal(id: string, action: string, db: NexusDatabase = o
     if (!sourceId || !targetId) throw new Error("approve_merge requires source_id/new_id and target_id/existing_id");
     mergeNodes(db, sourceId, targetId, "approved by human review");
     return markProposal(db, proposal, "applied");
+  }
+
+  if (proposal.type === "suggest_anchor") {
+    if (action === "approve_anchor") {
+      const nodeIds = Array.isArray(proposal.payload.node_ids)
+        ? proposal.payload.node_ids.map(String).filter(Boolean)
+        : [];
+      const suggestedName = String(proposal.payload.suggested_anchor_name ?? "").trim();
+      if (nodeIds.length === 0) throw new Error("approve_anchor requires node_ids");
+      if (!suggestedName) throw new Error("approve_anchor requires suggested_anchor_name");
+      const reason = String(
+        proposal.payload.reason ?? `共现 ${String(proposal.payload.cooccurrence_count ?? "?")} 次`
+      );
+      createAnchor({ name: suggestedName, reason, child_node_ids: nodeIds }, { session: "anchor_review" }, db);
+      return markProposal(db, proposal, "applied");
+    }
+    if (action === "dismiss_anchor") {
+      return markProposal(db, proposal, "rejected");
+    }
+    throw new Error(`suggest_anchor supports approve_anchor / dismiss_anchor; got ${action}`);
   }
 
   // Edge-review actions: accept / downgrade / delete a relation (PRD §3.6.3).

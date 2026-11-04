@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
 import "./test-utils.js";
 import { createNode, addRelation } from "../src/core/evolution.js";
-import { createProposal, decideProposal, confirmRelation, downgradeRelation, removeRelation } from "../src/core/proposals.js";
+import {
+  createProposal,
+  decideProposal,
+  confirmRelation,
+  downgradeRelation,
+  removeRelation,
+  summarizeProposal
+} from "../src/core/proposals.js";
 import { generateDecayProposals } from "../src/core/feedback.js";
 import { openDatabase } from "../src/storage/sqlite.js";
-import { readOkfNode } from "../src/core/okf.js";
+import { listOkfFiles, readOkfNode } from "../src/core/okf.js";
 
 describe("edge review actions (PRD §3.6.3)", () => {
   function seed(db: ReturnType<typeof openDatabase>): void {
@@ -75,6 +82,83 @@ describe("edge review actions (PRD §3.6.3)", () => {
     }, db);
     decideProposal(proposal.id, "delete_relation", db);
     expect(readOkfNode("y").metadata.connections).toEqual([]);
+    db.close();
+  });
+
+  it("suggest_anchor 的 approve_anchor 会建锚点并把子节点挂上去", () => {
+    const db = openDatabase();
+    seed(db);
+    const proposal = createProposal("suggest_anchor", {
+      node_ids: ["a", "b"],
+      cooccurrence_count: 6,
+      reason: "co-activated 6 times",
+      suggested_anchor_name: "a_and_b"
+    }, db);
+
+    const decided = decideProposal(proposal.id, "approve_anchor", db);
+    expect(decided.status).toBe("applied");
+
+    const anchor = listOkfFiles()
+      .map((file) => readOkfNode(file))
+      .find((node) => node.metadata.type === "hub" && node.metadata.name === "a_and_b");
+    expect(anchor).toBeDefined();
+    expect(readOkfNode("a").metadata.parent_hubs).toContain(String(anchor!.metadata.id));
+    expect(readOkfNode("b").metadata.parent_hubs).toContain(String(anchor!.metadata.id));
+    db.close();
+  });
+
+  it("alias_absorb 把新名称并进既有节点的 aliases", () => {
+    const db = openDatabase();
+    seed(db);
+    const proposal = createProposal("merge_nodes", {
+      source_id: "a",
+      target_id: "b",
+      new_name: "Alpha",
+      existing_name: "Beta",
+      score: 0.95
+    }, db);
+
+    const decided = decideProposal(proposal.id, "alias_absorb", db);
+    expect(decided.status).toBe("applied");
+    expect(readOkfNode("b").metadata.aliases).toContain("Alpha");
+    expect(readOkfNode("a")).toBeDefined();
+    db.close();
+  });
+
+  it("refute_observation 走提案裁决也能把既有观察标为不成立", () => {
+    const db = openDatabase();
+    createNode({ type: "observation", id: "obs1", name: "旧信念", summary: "旧信念正文。" }, {}, db);
+    const proposal = createProposal("refine_observation", {
+      statement: "新证据",
+      existing_observation_id: "obs1",
+      evidence_ids: ["ev1"]
+    }, db);
+
+    const decided = decideProposal(proposal.id, "refute_observation", db);
+    expect(decided.status).toBe("rejected");
+    expect(readOkfNode("obs1").metadata.refuted_at).toBeTruthy();
+    db.close();
+  });
+
+  it("summarizeProposal 只暴露卡片需要的细节", () => {
+    const db = openDatabase();
+    seed(db);
+    const merge = createProposal("merge_nodes", {
+      source_id: "a",
+      target_id: "b",
+      new_name: "Alpha",
+      existing_name: "Alpha (old)",
+      score: 0.93,
+      internal_debug: "should not leak"
+    }, db);
+    const card = summarizeProposal(merge);
+    expect(card.detail).toMatchObject({
+      kind: "merge",
+      new_name: "Alpha",
+      existing_name: "Alpha (old)",
+      score: 0.93
+    });
+    expect(JSON.stringify(card)).not.toContain("should not leak");
     db.close();
   });
 
