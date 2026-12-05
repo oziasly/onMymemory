@@ -45,6 +45,42 @@ describe("extractCandidates", () => {
     expect(extractCandidates(sentence, "eager")[0]?.rule).toBe("slot");
   });
 
+  it("不把任务描述里的宽泛词当成记忆指令", () => {
+    const text = [
+      "目标：不是复述 README，而是验证真实实现、默认开关和关键取舍。",
+      "请列出关键源码文件和准确行号、默认配置。",
+      "必须由用户执行 sudo 创建账号。",
+      "有的以后更新进展。"
+    ].join("\n");
+    expect(extractCandidates(text, "light")).toHaveLength(0);
+  });
+
+  it("仍然承认明确语境里的以后/必须/默认", () => {
+    expect(extractCandidates("以后提交信息用英文。", "light")[0]?.trigger).toBe("以后");
+    expect(extractCandidates("必须用 pnpm 安装依赖。", "light")[0]?.trigger).toBe("必须");
+    expect(extractCandidates("默认用 pnpm 安装依赖。", "light")[0]?.trigger).toBe("默认");
+  });
+
+  it("不把名词性的规范/规定当成记忆指令", () => {
+    const text = [
+      "按照国家有关规定，利率执行 LPR5Y-30 个基点。",
+      "提交信息要符合代码规范。",
+      "历史版本已归档到 docs/规范/归档/。"
+    ].join("\n");
+    expect(extractCandidates(text, "light")).toHaveLength(0);
+  });
+
+  it("句首的约定/规范仍然捕获", () => {
+    expect(extractCandidates("约定：提交信息用英文。", "light")[0]?.trigger).toBe("约定");
+    expect(extractCandidates("规范：注释用中文。", "light")[0]?.trigger).toBe("规范");
+  });
+
+  it("不把“都用不了”“禁止规则”当成指令", () => {
+    expect(extractCandidates("反向代理 下面所有功能我都用不了了。", "light")).toHaveLength(0);
+    expect(extractCandidates("命中禁止规则时直接拒绝。", "light")).toHaveLength(0);
+    expect(extractCandidates("**禁止跳过此步。", "light")[0]?.trigger).toBe("禁止");
+  });
+
   it("批内去重：同一句重复出现只留一条", () => {
     const candidates = extractCandidates("记住：发布窗口是周三。记住：发布窗口是周三。");
     expect(candidates).toHaveLength(1);

@@ -79,7 +79,6 @@ const EXPLICIT_TRIGGERS = [
   "默认",
   "一律",
   "统一用",
-  "都用",
   "必须",
   "禁止",
   "不要再",
@@ -116,7 +115,43 @@ function splitSentences(text: string): string[] {
 /** 句子里是否含有触发词；返回命中的那个（用于审计）。 */
 function matchTrigger(sentence: string): string | null {
   for (const trigger of EXPLICIT_TRIGGERS) {
-    if (sentence.includes(trigger)) return trigger;
+    if (!sentence.includes(trigger)) continue;
+
+    // 这三个词在任务描述里极其常见（“默认开关”“必须由用户执行”“有的以后更新”），
+    // 单独出现不代表记忆指令。只在明确的指令语境里承认它们。
+    if (trigger === "以后") {
+      const at = sentence.indexOf(trigger);
+      const before = sentence.slice(0, at);
+      const after = sentence.slice(at + trigger.length);
+      if (at === 0 || /(从|今)$/.test(before) || /^\s*都/.test(after)) return trigger;
+      continue;
+    }
+    if (trigger === "必须") {
+      const after = sentence.slice(sentence.indexOf(trigger) + trigger.length);
+      if (/^\s*(用|按|遵守|统一|保持|跑|先|把|每|要|两人|双人)/.test(after)) return trigger;
+      continue;
+    }
+    if (trigger === "默认") {
+      const after = sentence.slice(sentence.indexOf(trigger) + trigger.length);
+      if (/^\s*(用|按|走|采用|开启|关闭|是|不)/.test(after)) return trigger;
+      continue;
+    }
+    if (trigger === "禁止") {
+      // “命中禁止规则”是名词；只有句首（可带 Markdown 强调符）才是指令。
+      const before = sentence.slice(0, sentence.indexOf(trigger)).replace(/^[\s*#>_-]+/, "");
+      if (before.length > 0) continue;
+      return trigger;
+    }
+    if (trigger === "约定" || trigger === "规范" || trigger === "规定") {
+      // 这三个词更常是名词（“代码规范”“docs/规范/”“按照国家规定”）。
+      // 只有句首指令或“约定：/规范是/规定必须”这种结构才算记忆指令。
+      const at = sentence.indexOf(trigger);
+      const before = sentence.slice(0, at).replace(/^[\s*#>_-]+/, "");
+      const after = sentence.slice(at + trigger.length);
+      if (before.length === 0 && /^\s*(：|:|是|为|必须|要求|一律)/.test(after)) return trigger;
+      continue;
+    }
+    return trigger;
   }
   return null;
 }

@@ -56,8 +56,9 @@
 
 - [x] `assessSalience`（Step 0）：`durable` / `ephemeral` / `pointer` 规则分类，
   写入 `capture` outcome + `salience_counts` + 收据提示；**不据此丢弃**。
-- [ ] 用真实会话回填统计 `ephemeral` 的误杀率（人工抽查被明确要求记住的句子），
-  再决定是否默认 drop 或降级为指针。
+- [x] 真实会话校准：100 个会话 / 1630 条消息，收紧宽泛触发词后 9 条候选，
+  0 条 `ephemeral`；`backfill-history` 干跑输出 salience 分布与命中 trigger。
+- [ ] 扩大样本（`eager` 档 / 更多会话），确认 `ephemeral` 的误杀率后再决定是否丢弃。
 - [ ] `remember` 支持可选 `source` / `observed_at`，让“配置事实”与“当前状态”可区分。
 - 判断标准见 [docs/记忆写入准则.md](docs/记忆写入准则.md)。
 

@@ -15,6 +15,7 @@
  */
 
 import { captureCandidates, extractCandidates, type CaptureCandidate, type CaptureMode } from "../core/capture.js";
+import { assessSalience, type SalienceVerdict } from "../core/salience.js";
 import { readSessionLogs, type SessionLog } from "../core/session-log.js";
 import { openDatabase } from "../storage/sqlite.js";
 import type { ScopeSpec } from "../core/scope.js";
@@ -48,6 +49,8 @@ function main(): void {
   // 1. 先做一遍纯抽取（不写库），按语句去重，得到"将要写什么"。
   const seen = new Set<string>();
   const plans: MessagePlan[] = [];
+  const salienceCounts: Record<SalienceVerdict, number> = { durable: 0, ephemeral: 0, pointer: 0 };
+  const salienceSamples: Record<Exclude<SalienceVerdict, "durable">, string[]> = { ephemeral: [], pointer: [] };
   let scannedMessages = 0;
   let skippedEmpty = 0;
   let duplicates = 0;
@@ -67,6 +70,11 @@ function main(): void {
           continue;
         }
         seen.add(key);
+        const salience = assessSalience(candidate.statement);
+        salienceCounts[salience.verdict] += 1;
+        if (salience.verdict !== "durable" && salienceSamples[salience.verdict].length < 8) {
+          salienceSamples[salience.verdict].push(candidate.statement);
+        }
         plans.push({ sessionId: log.id, candidate });
       }
     }
@@ -79,11 +87,27 @@ function main(): void {
     messages_without_candidates: skippedEmpty,
     unique_candidates: plans.length,
     duplicates_skipped: duplicates,
-    scope: scope ?? "user"
+    scope: scope ?? "user",
+    salience_counts: salienceCounts,
+    salience_samples: salienceSamples
   };
 
   if (!apply) {
-    console.log(JSON.stringify({ ...summary, sample: plans.slice(0, 10).map((plan) => plan.candidate.statement) }, null, 2));
+    console.log(
+      JSON.stringify(
+        {
+          ...summary,
+          sample: plans.slice(0, 10).map((plan) => ({
+            statement: plan.candidate.statement,
+            rule: plan.candidate.rule,
+            trigger: plan.candidate.trigger,
+            salience: assessSalience(plan.candidate.statement).verdict
+          }))
+        },
+        null,
+        2
+      )
+    );
     return;
   }
 
