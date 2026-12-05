@@ -2,6 +2,7 @@ import { readOkfNodeCached } from "./okf.js";
 import { expandSubgraph, getNodeRecord, getNodeRecords, searchNodes } from "./graph.js";
 import { applyActivationFeedback } from "./feedback.js";
 import { readRawSnippetCached } from "../storage/raw-store.js";
+import { checkNodeSources, formatSourceWarning } from "./freshness.js";
 import type { ScopeSpec } from "./scope.js";
 import type { ActivatedContext, ContextNode, GraphEdge, OkfMetadata } from "../types/schema.js";
 import type { NexusDatabase } from "../storage/sqlite.js";
@@ -154,12 +155,17 @@ export function activateContext(
       const content = `${okf.content.trim()}\n${rawSnippets ? `\n${rawSnippets}` : ""}`.trim();
       const candidate = candidates.find((item) => item.id === id);
       const provenance = resolveProvenance(okf.metadata);
+      const sourceSummary = checkNodeSources(okf.metadata.raw_sources);
+      // 源失效不是"删除"，而是"降权 + 提示"：内容仍可能有用，但不该压过
+      // 来源仍然有效的同主题记忆。
+      const freshnessFactor =
+        sourceSummary.status === "changed" ? 0.8 : sourceSummary.status === "missing" ? 0.7 : 1;
       nodes.push({
         id,
         name: record.name,
         type: record.type,
         content,
-        score: candidate?.score ?? nodeScore(db, seedSet, id, seedMax),
+        score: (candidate?.score ?? nodeScore(db, seedSet, id, seedMax)) * freshnessFactor,
         reason: candidate?.reason ?? "graph",
         confidence: provenance.confidence,
         source_type: provenance.source_type,
@@ -167,7 +173,8 @@ export function activateContext(
         verified_at: okf.metadata.verified_at,
         raw_source_count: provenance.raw_source_count,
         evidence_count: provenance.evidence_count,
-        stale_since: okf.metadata.stale_since
+        stale_since: okf.metadata.stale_since,
+        source_summary: sourceSummary.status === "none" ? undefined : sourceSummary
       });
     } catch {
       // OKF can disappear between query and read; rebuild/validate will report it.
@@ -184,8 +191,11 @@ export function activateContext(
   const picked: Picked[] = [];
   let pruned = 0;
 
-  const provenanceOf = (node: ContextNode): string =>
-    `Source type: ${node.source_type ?? "unknown"}\nConfidence: ${node.confidence?.toFixed(2) ?? "unknown"}\nVerified by: ${node.verified_by ?? "none"}\nRaw sources: ${node.raw_source_count ?? 0}\nEvidence edges: ${node.evidence_count ?? 0}`;
+  const provenanceOf = (node: ContextNode): string => {
+    const base = `Source type: ${node.source_type ?? "unknown"}\nConfidence: ${node.confidence?.toFixed(2) ?? "unknown"}\nVerified by: ${node.verified_by ?? "none"}\nRaw sources: ${node.raw_source_count ?? 0}\nEvidence edges: ${node.evidence_count ?? 0}`;
+    const warning = node.source_summary ? formatSourceWarning(node.source_summary) : null;
+    return warning ? `${base}\n${warning}` : base;
+  };
 
   // 第一趟：决定谁能进预算。装不下正文的降级成索引行；索引行也装不下才算剪掉。
   for (const node of ranked) {

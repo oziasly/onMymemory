@@ -6,7 +6,8 @@ import { normalizeText, nowIso, randomId } from "./ids.js";
 import { listOkfFiles, nodeIdToPath, readOkfNode, writeOkfNode, normalizeConnection } from "./okf.js";
 import { scopeSql, scopeOf, type ScopeSpec } from "./scope.js";
 import { applyObservation, refuteObservation } from "./observation.js";
-import { createAnchor, createNode } from "./evolution.js";
+import { refreshSourceHashes } from "./freshness.js";
+import { createAnchor, createNode, updateNode } from "./evolution.js";
 import { nodeExists, openDatabase, runTransaction, upsertNode, upsertProposal, type NexusDatabase } from "../storage/sqlite.js";
 import type { OkfConnection, OkfMetadata, Proposal } from "../types/schema.js";
 
@@ -672,6 +673,13 @@ export function summarizeProposal(proposal: Proposal): ProposalCard {
       title: str(payload.title),
       session_id: str(payload.session_id)
     };
+  } else if (proposal.type === "review_source") {
+    detail = {
+      kind: "source_review",
+      node_id: str(payload.node_id),
+      source_status: str(payload.source_status),
+      paths: Array.isArray(payload.paths) ? payload.paths.map(String) : []
+    };
   }
 
   return {
@@ -763,6 +771,44 @@ export function decideProposal(id: string, action: string, db: NexusDatabase = o
     }
     throw new Error(
       `observation proposals support approve_observation / dismiss_observation / refute_observation; got ${action}`
+    );
+  }
+
+  if (proposal.type === "review_source") {
+    if (action === "mark_stale") {
+      const nodeId = String(proposal.payload.node_id ?? "");
+      if (!nodeId) throw new Error("review_source requires node_id");
+      // 只标记、不删除：内容与原始来源都保留，读取层会提示"待复核"。
+      updateNode(nodeId, { stale_since: nowIso() }, { session: "source_review" }, db);
+      return markProposal(db, proposal, "applied");
+    }
+    if (action === "accept_current_source") {
+      const nodeId = String(proposal.payload.node_id ?? "");
+      if (!nodeId) throw new Error("review_source requires node_id");
+      const node = readOkfNode(nodeId);
+      const refreshed = refreshSourceHashes(node.metadata.raw_sources);
+      if (refreshed.updated === 0) {
+        throw new Error("accept_current_source: no changed source to accept (file may be missing)");
+      }
+      // 人已核对新内容：刷新 sha、清除 stale、记录一次人工确认。
+      updateNode(
+        nodeId,
+        {
+          raw_sources: refreshed.sources,
+          stale_since: null,
+          verified_by: "user",
+          verified_at: nowIso()
+        },
+        { session: "source_review" },
+        db
+      );
+      return markProposal(db, proposal, "applied");
+    }
+    if (action === "dismiss_source_review") {
+      return markProposal(db, proposal, "rejected");
+    }
+    throw new Error(
+      `review_source supports mark_stale / accept_current_source / dismiss_source_review; got ${action}`
     );
   }
 

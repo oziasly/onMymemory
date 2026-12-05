@@ -14,6 +14,7 @@ import { createHash } from "node:crypto";
 import { readOkfNode } from "./okf.js";
 import { searchNodes } from "./graph.js";
 import { estimateTokens } from "./context-activation.js";
+import { checkNodeSources } from "./freshness.js";
 import type { ScopeSpec } from "./scope.js";
 import type { NexusDatabase } from "../storage/sqlite.js";
 
@@ -112,6 +113,8 @@ type Candidate = {
   name: string;
   type: string;
   confidence?: number;
+  score: number;
+  sourceNote: string;
   fullLine: string;
   indexLine: string;
 };
@@ -151,6 +154,15 @@ export function buildMemoryBlock(
         const name = node.metadata.name;
         const summary = oneLine(node.content, name, itemChars);
         const confidence = node.metadata.confidence;
+        const sourceSummary = checkNodeSources(node.metadata.raw_sources);
+        const freshnessFactor =
+          sourceSummary.status === "changed" ? 0.8 : sourceSummary.status === "missing" ? 0.7 : 1;
+        const sourceNote =
+          sourceSummary.status === "changed"
+            ? "⚠ 源已变更"
+            : sourceSummary.status === "missing"
+              ? "⚠ 源缺失"
+              : "";
         const meta = [
           confidence === undefined ? "" : `conf ${confidence.toFixed(2)}`,
           hit.reason,
@@ -161,8 +173,10 @@ export function buildMemoryBlock(
           name,
           type: node.metadata.type,
           confidence,
-          fullLine: `- [${node.metadata.type}] ${name}${summary ? ` — ${summary}` : ""}（${meta}）`,
-          indexLine: `- ${hit.id} · ${name}`,
+          score: hit.score * freshnessFactor,
+          sourceNote,
+          fullLine: `- [${node.metadata.type}] ${name}${summary ? ` — ${summary}` : ""}（${meta}）${sourceNote ? ` ${sourceNote}` : ""}`,
+          indexLine: `- ${hit.id} · ${name}${sourceNote ? ` ${sourceNote}` : ""}`,
         });
       } catch {
         // OKF 可能在查询与读取之间消失；重建会报告，这里静默跳过。
@@ -171,6 +185,8 @@ export function buildMemoryBlock(
   }
 
   const body: string[] = [];
+  // 来源失效只降权，不剔除：同主题里更新鲜的记忆应优先占预算。
+  candidates.sort((a, b) => b.score - a.score);
   let used = estimateTokens(`${head.join("\n")}\n${MEMORY_TAG_CLOSE}`);
   const expanded: string[] = [];
   const deferred: Candidate[] = [];

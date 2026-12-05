@@ -156,6 +156,8 @@ activate_context(query, budget)
 | `npm run enqueue-ingest -- <file>` + `run-ingest-job -- <job>` | 原始文件摄入（两步） |
 | `npm run list-proposals` / `decide-proposal -- <id> <action>` | 人工裁决队列 |
 | `npm run lint-retrieval -- decay\|anchors\|events` | 衰减/锚点提议、激活流水 |
+| `npm run lint-sources` | 源文件已变/丢失时生成 `review_source` 提议（可标 stale / 接受新来源 / 忽略） |
+| `npm run memory-index -- project:<pid> [budget] [--sources]` | 生成小型常驻索引（最近决策/枢纽/待复核），不调 LLM、不写库 |
 | `npm run repair-index [-- --apply]` | 修复历史坏数据（空边、未知类型、悬空锚点），默认干跑 |
 | `nexus_review action=lint_observations` | 把攒够 3 条证据的主体提成"观察"提议（人工批准后落图） |
 | `nexus_review action=lint_procedures` | 从历史会话的**成功命令序列**提炼"过程"提议 |
@@ -184,6 +186,7 @@ MCP 客户端接入（Cursor / Claude Code / Windsurf）与 DSH 插件加载方�
 10. **CI 只做基础校验**：typecheck、单测、`bench:quick` 预算、`repair-index` 幂等；没有覆盖率门槛与多平台矩阵。**仍无 LICENSE 文件**（`package.json` 为 `private`）。
 11. **DSH 版本兼容未声明**：插件在进程内 `import` 编译产物，`npm run build` 后**必须重启宿主**才会生效。
 12. **写入成本有下限**：1k 节点实测 49.8 ms/次，其中约 10 ms 是"每次写入都留一个 Git commit"（ADR-1）的固定代价。
+13. **来源校验只覆盖 `storage/raw` 且 ≤64 MiB**：召回时按 sha256 校验并缓存；源变了只降权 + 提示 + 生成复核提议，不会自动重新摄入。超过 64 MiB 的文件标为 `unverified`，避免热路径读大文件。
 
 ## 文档地图
 

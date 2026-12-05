@@ -141,6 +141,17 @@ export type ContextNode = {
   evidence_count?: number;
   /** 观察层：出现尚未纳入的证据，召回应提示复核。 */
   stale_since?: string;
+  /**
+   * 来源有效性（读取时校验 raw_sources 的 sha256，不写库）。
+   * 只在 changed/missing/unverified 时渲染提示；ok/none 不占上下文。
+   */
+  source_summary?: {
+    status: "ok" | "changed" | "missing" | "unverified" | "none";
+    checked: number;
+    changed: string[];
+    missing: string[];
+    unverified: string[];
+  };
 };
 
 export type ActivationFeedbackResult = {

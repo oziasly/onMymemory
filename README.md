@@ -163,6 +163,9 @@ Audit the retrieval feedback loop (PRD §3.4.2/§3.5.4/§5.3/§7.3):
 npm run lint-retrieval -- decay      # raise decay_review proposals for stale edges
 npm run lint-retrieval -- anchors    # raise suggest_anchor proposals for co-activated pairs
 npm run lint-retrieval -- events     # list recent activation events
+npm run lint-sources                 # raise review_source proposals for changed/missing raw files
+npm run memory-index -- project:nexusmemory 400  # small, deterministic resident index
+npm run memory-index -- project:nexusmemory 400 --sources  # also scan source freshness
 ```
 
 Run the reproducible benchmarks (temporary stores, budget assertions):
@@ -196,9 +199,27 @@ Every `activate_context` call leaves a trace that makes the memory richer over t
 - Each activation is recorded in `activation_events` (SQLite), the raw material for co-occurrence mining.
 - `lint-retrieval decay` raises `decay_review` proposals for low-confidence / long-inactive / evidence-less edges (`contradict` edges are never auto-decayed).
 - `lint-retrieval anchors` raises `suggest_anchor` proposals for node pairs repeatedly activated together.
+- `lint-sources` raises `review_source` proposals when a node's `raw_sources[].sha256` no longer matches the file on disk (or the file is gone). A human can `mark_stale` (keep the content, flag it for review), `accept_current_source` (refresh the sha after checking the new content), or `dismiss_source_review`.
+- `activate_context` verifies source hashes on read (cached by size/mtime), prints a warning for changed/missing sources, and downweights those nodes instead of hiding them.
 - A human `keep_independent` ruling is persisted (`suppressed_pairs`) so similarity detection stops nagging about that pair.
 
 MCP tools: `create_proposal`, `lint_decay`, `suggest_anchors`, `list_activation_events`.
+
+## Resident Memory Index
+
+`buildMemoryIndex` renders a small, deterministic index (recent decisions, hubs,
+recent updates, pending reviews) from the SQLite index — no LLM, no writes,
+budgeted in tokens:
+
+```bash
+npm run memory-index -- project:nexusmemory 400
+npm run memory-index -- project:nexusmemory 400 --sources
+```
+
+MCP callers can use `nexus_query` with `action: "index"` and the same `scope` /
+`token_budget` fields. The index only carries ids and one-line context; full
+text still comes from `nexus_query get` / `search`. This is the "small resident
+index + on-demand detail" layer, not a replacement for retrieval.
 
 ## Dialogue-Driven Memory (`remember`)
 
@@ -443,3 +464,6 @@ Use a local MCP server entry with the repository as `cwd`:
 - Scope filtering is SQL `LIKE` on the id column (plus post-FTS row filtering);
   it does not use an index — fine at current data scale, revisit at tens of
   thousands of nodes.
+- Source freshness checks only cover files under `storage/raw`; files larger
+  than 64 MiB are reported as `unverified` rather than hashed inline. A changed
+  source is flagged and downweighted, never silently re-ingested.

@@ -21,6 +21,8 @@
     "list-proposals": "node --import tsx src/cli/list-proposals.ts",
     "decide-proposal": "node --import tsx src/cli/decide-proposal.ts",
     "lint-retrieval": "node --import tsx src/cli/lint-retrieval.ts",
+    "lint-sources": "node --import tsx src/cli/lint-sources.ts",
+    "memory-index": "node --import tsx src/cli/memory-index.ts",
     "remember": "node --import tsx src/cli/remember.ts",
     "repair-index": "node --import tsx src/cli/repair-index.ts",
     "report": "node --import tsx src/cli/report.ts",

@@ -56,6 +56,24 @@ describe("facade tools", () => {
     db.close();
   });
 
+  it("nexus_query builds a resident index", () => {
+    const db = openDatabase();
+    facadeDispatch("nexus_write", {
+      action: "create_node",
+      type: "decision",
+      id: "projects/p/idx_decision",
+      name: "Use SQLite",
+      summary: "Why SQLite."
+    }, db);
+    const index = facadeDispatch("nexus_query", { action: "index", scope: "project:p" }, db) as {
+      text: string;
+      node_count: number;
+    };
+    expect(index.text).toContain("projects/p/idx_decision");
+    expect(index.node_count).toBeGreaterThan(0);
+    db.close();
+  });
+
   it("nexus_maintain validates the index", () => {
     const db = openDatabase();
     const result = facadeDispatch("nexus_maintain", { action: "validate" }, db) as unknown[];

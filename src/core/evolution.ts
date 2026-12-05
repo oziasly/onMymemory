@@ -182,6 +182,9 @@ export function updateNode(
     confidence?: number;
     source_type?: string;
     verified_by?: string;
+    verified_at?: string;
+    /** `null` clears the flag; a timestamp marks the node as needing re-verification. */
+    stale_since?: string | null;
   },
   source: MutationSource = {},
   db: NexusDatabase = openDatabase()
@@ -202,6 +205,11 @@ export function updateNode(
         confidence: patch.confidence ?? node.metadata.confidence,
         source_type: patch.source_type ?? node.metadata.source_type,
         verified_by: patch.verified_by ?? node.metadata.verified_by,
+        verified_at: patch.verified_at ?? node.metadata.verified_at,
+        stale_since:
+          patch.stale_since === null
+            ? undefined
+            : patch.stale_since ?? node.metadata.stale_since,
         updated_at: nowIso()
       });
       if (patch.summary !== undefined) {

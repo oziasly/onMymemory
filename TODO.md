@@ -1,5 +1,18 @@
 # NexusMemory TODO
 
+## Done（2026-12-06）：来源有效性 + 常驻索引
+
+- 来源有效性（P1）：`raw_sources[].sha256` 在召回时校验（按 size/mtime 缓存），
+  源变更/丢失时在上下文中提示并降权（changed×0.8 / missing×0.7），不隐藏。
+- `review_source` 提议：`lint-sources` 扫描 changed/missing，人工可
+  `mark_stale`（保留内容、标待复核）、`accept_current_source`（核对后刷新 sha、
+  清 stale、记人工确认）或 `dismiss_source_review`；pending/stale/rejected 去重。
+- 常驻索引（P0 的 representation 层）：`memory-index` / MCP
+  `nexus_query action=index` 按预算生成最近决策、枢纽、最近更新、待复核；
+  确定性规则、不调 LLM、不写库。
+- SQLite 补索引：`nodes(updated_at)`、`proposals(status,type)`、`aliases(node_id)`。
+- 新增 9 个测试（`tests/freshness.test.ts`），全套 187 通过；bench 无回退。
+
 ## Done（本轮）
 
 - 中文召回修复：FTS 索引加入 CJK 2-gram 列（`node_fts.bigrams`），查询侧

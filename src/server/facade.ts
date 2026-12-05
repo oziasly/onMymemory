@@ -21,6 +21,8 @@ import { readOkfNode } from "../core/okf.js";
 import { bulkDismissLegacyConflicts, createProposal, decideProposal, listProposals, planConflicts } from "../core/proposals.js";
 import { raiseObservationProposals } from "../core/observation-lint.js";
 import { raiseProcedureProposals } from "../core/procedure-lint.js";
+import { raiseSourceReviewProposals } from "../core/source-lint.js";
+import { buildMemoryIndex } from "../core/memory-index.js";
 import { rebuildIndex, validateIndex } from "../core/rebuild-index.js";
 import { type ScopeSpec } from "../core/scope.js";
 import { type NexusDatabase } from "../storage/sqlite.js";
@@ -34,11 +36,11 @@ const ACTION = (values: string[]) => ({
 export const facadeToolDefinitions = [
   {
     name: "nexus_query",
-    description: "Query memory: search nodes, read one node, or activate context (scope: user | project:<pid>).",
+    description: "Query memory: search nodes, read one node, activate context, or build a resident index (scope: user | project:<pid>).",
     inputSchema: {
       type: "object",
       properties: {
-        action: ACTION(["search", "get", "activate"]),
+        action: ACTION(["search", "get", "activate", "index"]),
         query: { type: "string", description: "Search text (search/activate)" },
         id: { type: "string", description: "Node id (get)" },
         limit: { type: "number" },
@@ -109,11 +111,12 @@ export const facadeToolDefinitions = [
           "plan",
           "bulk_dismiss",
           "lint_observations",
-          "lint_procedures"
+          "lint_procedures",
+          "lint_sources"
         ]),
         status: { type: "string" },
         id: { type: "string" },
-        decision: { type: "string", description: "Ruling for decide: keep_independent | alias_absorb | approve_merge | accept_relation | downgrade_relation | delete_relation | keep_contradiction | supersede | dismiss_conflict" },
+        decision: { type: "string", description: "Ruling for decide: keep_independent | alias_absorb | approve_merge | accept_relation | downgrade_relation | delete_relation | keep_contradiction | supersede | dismiss_conflict | mark_stale | accept_current_source | dismiss_source_review" },
         type: { type: "string" },
         payload: { type: "object" },
         inactive_days: { type: "number" },
@@ -169,6 +172,21 @@ export function facadeDispatch(name: string, args: Record<string, unknown>, db: 
       if (action === "activate") {
         return activateContext(db, String(args.query ?? ""), Number(args.token_budget ?? 5000), { client: "mcp", session: "mcp_session" }, scopeOf(args));
       }
+      if (action === "index") {
+        const requestedScope = scopeOf(args);
+        const projectId = requestedScope?.startsWith("project:")
+          ? requestedScope.slice("project:".length)
+          : args.project_id !== undefined
+            ? String(args.project_id)
+            : undefined;
+        const scope = requestedScope ?? (projectId ? (`project:${projectId}` as ScopeSpec) : undefined);
+        return buildMemoryIndex(db, {
+          scope,
+          projectId,
+          budgetTokens: args.token_budget !== undefined ? Number(args.token_budget) : undefined,
+          includeSourceIssues: Boolean(args.include_source_issues)
+        });
+      }
       throw new Error(`nexus_query: unknown action: ${action}`);
 
     case "nexus_remember":
@@ -212,6 +230,11 @@ export function facadeDispatch(name: string, args: Record<string, unknown>, db: 
         return raiseObservationProposals(db, {
           minEvidence: args.minEvidence !== undefined ? Number(args.minEvidence) : 3,
           limit: args.limit !== undefined ? Number(args.limit) : 10
+        });
+      }
+      if (action === "lint_sources") {
+        return raiseSourceReviewProposals(db, {
+          limit: args.limit !== undefined ? Number(args.limit) : 20
         });
       }
       throw new Error(`nexus_review: unknown action: ${action}`);
