@@ -52,6 +52,13 @@
   - 新记忆与旧记忆话题重叠且极性相反时，自动生成 `conflict_review` proposal。
   - 新增 `tests/memory-quality.test.ts` 3 个测试。
 
+## P1: 写入侧显著性（Anthropic 的“该记/不该记”）
+
+- 在 `capture` 增加建议性 `assessSalience`：区分 `durable` / `ephemeral` / `pointer`，
+  先只写进收据、不直接丢弃；用真实会话回填统计误杀率后再决定是否默认 drop。
+- `remember` 支持可选 `source` / `observed_at`，让“配置事实”与“当前状态”可区分。
+- 判断标准见 [docs/记忆写入准则.md](docs/记忆写入准则.md)。
+
 ## P1: Replace Provider Stubs With Real Capabilities
 
 - Add a PDF text extraction provider.
