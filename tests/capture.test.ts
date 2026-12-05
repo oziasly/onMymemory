@@ -151,4 +151,18 @@ describe("captureText", () => {
     expect(formatCaptureReceipt(result)).toContain("写入");
     db.close();
   });
+
+  it("收据附带显著性建议，但不改变写入行为", () => {
+    const db = freshDb();
+    const ephemeral = captureText(db, "记住：当前分支是 main。", { mode: "light" });
+    expect(ephemeral.accepted).toBe(1);
+    expect(ephemeral.outcomes[0]?.salience).toBe("ephemeral");
+    expect(ephemeral.salience_counts.ephemeral).toBe(1);
+    expect(formatCaptureReceipt(ephemeral)).toContain("可再观察");
+
+    const pointer = captureText(db, "记住：回滚脚本放在 scripts 目录下。", { mode: "light" });
+    expect(pointer.outcomes[0]?.salience).toBe("pointer");
+    expect(formatCaptureReceipt(pointer)).toContain("指向来源");
+    db.close();
+  });
 });

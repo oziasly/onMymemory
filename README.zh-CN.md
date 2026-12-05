@@ -175,7 +175,7 @@ MCP 客户端接入（Cursor / Claude Code / Windsurf）与 DSH 插件加载方�
 按影响排序，不修饰：
 
 1. **工作区推导可能撞出平行平面**：插件按会话 `cwd` 的目录名推导项目 id。目录名和既有 id 不一致时（本仓库目录叫 `onMymemory`，平面却是 `nexusmemory`），会多出一个 `projects/onmymemory`——这种情况要配 `projectMap` 或直接写死 `project`。
-2. **自动捕获只有规则版**：`capture: light`（默认）只认显式记忆指令（记住/以后/约定/必须/不要…），`eager` 才额外认槽位事实；疑问句、代码块、Markdown 结构行、工具回声一律丢弃。覆盖窄是有意的——宁可漏记，也不灌库。`backfill-history` 默认落 `user/` 平面（历史会话的 cwd 与项目 id 不是同一套命名）。
+2. **自动捕获只有规则版**：`capture: light`（默认）只认显式记忆指令（记住/以后/约定/必须/不要…），`eager` 才额外认槽位事实；疑问句、代码块、Markdown 结构行、工具回声一律丢弃。覆盖窄是有意的——宁可漏记，也不灌库。捕获结果现在附带建议性 `salience`（`durable` / `ephemeral` / `pointer`），但**不会据此丢弃**，先收集真实分布再收紧。`backfill-history` 默认落 `user/` 平面（历史会话的 cwd 与项目 id 不是同一套命名）。
 3. **自动注入是首版**：记忆块已接 `systemPrompt.context`，但检索仍是关键词 + 图扩展（无向量），同一轮内的 query 只取用户消息前 200 字。
 4. **没有向量轨**：检索已是 RRF 融合（多路命中互相加强，`per_path` 可审计），但同义改写（例如「作用域」↔「scope」）仍可能漏召。
 5. **冲突可见但覆盖有限**：`contradict`/`supersedes` 能在召回里渲染成一行，人裁定"这两条不是一回事"会写入 `distinct_from` 边（删库重建后仍在）；但只有图里已连边的节点会被讲到。

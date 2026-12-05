@@ -13,6 +13,7 @@
 
 import { normalizeText } from "./ids.js";
 import { remember, type RememberInput } from "./evolution.js";
+import { assessSalience, type SalienceVerdict } from "./salience.js";
 import type { NexusDatabase } from "../storage/sqlite.js";
 import type { OkfNodeType } from "../types/schema.js";
 
@@ -41,6 +42,12 @@ export type CaptureOutcome = {
   conflict?: boolean;
   /** drop 的原因。 */
   reason?: string;
+  /**
+   * 建议性显著性（Step 0）：只用于收据/统计，不改变写入与丢弃行为。
+   * `ephemeral` = 当前状态、环境可重读；`pointer` = 指向来源；`durable` = 值得建节点。
+   */
+  salience?: SalienceVerdict;
+  salience_reason?: string;
 };
 
 export type CaptureResult = {
@@ -51,6 +58,8 @@ export type CaptureResult = {
   dropped: number;
   /** 抽到但因 per-call 上限未处理的条数（captureText 专属；回填应为 0）。 */
   skipped_by_limit: number;
+  /** 建议性显著性分布；不影响任何写入决策。 */
+  salience_counts: Record<SalienceVerdict, number>;
   outcomes: CaptureOutcome[];
 };
 
@@ -212,6 +221,8 @@ export function captureCandidates(
   const outcomes: CaptureOutcome[] = [];
 
   for (const candidate of candidates) {
+    // Step 0：只标注，不据此丢弃。先收集真实分布，再决定是否收紧。
+    const salience = assessSalience(candidate.statement);
     try {
       const result = remember(
         {
@@ -234,7 +245,9 @@ export function captureCandidates(
         rule: candidate.rule,
         id: result.id,
         superseded: result.superseded_edges > 0,
-        conflict: result.conflict_proposals > 0
+        conflict: result.conflict_proposals > 0,
+        salience: salience.verdict,
+        salience_reason: salience.reason
       });
     } catch (error) {
       // 单条失败不影响其余候选；原因如实回报，不静默。
@@ -242,7 +255,9 @@ export function captureCandidates(
         statement: candidate.statement,
         disposition: "drop",
         rule: candidate.rule,
-        reason: error instanceof Error ? error.message : String(error)
+        reason: error instanceof Error ? error.message : String(error),
+        salience: salience.verdict,
+        salience_reason: salience.reason
       });
     }
   }
@@ -254,6 +269,11 @@ export function captureCandidates(
     deferred: outcomes.filter((outcome) => outcome.disposition === "defer").length,
     dropped: outcomes.filter((outcome) => outcome.disposition === "drop").length,
     skipped_by_limit: 0,
+    salience_counts: {
+      durable: outcomes.filter((outcome) => outcome.salience === "durable").length,
+      ephemeral: outcomes.filter((outcome) => outcome.salience === "ephemeral").length,
+      pointer: outcomes.filter((outcome) => outcome.salience === "pointer").length
+    },
     outcomes
   };
 }
@@ -279,7 +299,16 @@ export function captureText(
   const limit = captureLimit(mode);
 
   if (limit === 0) {
-    return { mode, accepted: 0, merged: 0, deferred: 0, dropped: 0, skipped_by_limit: 0, outcomes: [] };
+    return {
+      mode,
+      accepted: 0,
+      merged: 0,
+      deferred: 0,
+      dropped: 0,
+      skipped_by_limit: 0,
+      salience_counts: { durable: 0, ephemeral: 0, pointer: 0 },
+      outcomes: []
+    };
   }
 
   const all = extractCandidates(text, mode);
@@ -303,7 +332,15 @@ export function formatCaptureReceipt(result: CaptureResult): string {
             ? "待裁决（与既有记忆冲突）"
             : `丢弃（${outcome.reason ?? "规则过滤"}）`;
     const id = outcome.id ? ` ${outcome.id}` : "";
-    return `${label}${id}`;
+    const salienceNote =
+      outcome.disposition === "drop"
+        ? ""
+        : outcome.salience === "ephemeral"
+          ? "（可再观察，建议只留指针）"
+          : outcome.salience === "pointer"
+            ? "（指向来源）"
+            : "";
+    return `${label}${id}${salienceNote}`;
   });
   if (result.skipped_by_limit > 0) {
     parts.push(`另有 ${result.skipped_by_limit} 条超出单轮上限，未处理`);
