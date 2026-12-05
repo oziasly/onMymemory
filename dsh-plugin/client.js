@@ -357,9 +357,9 @@ window.__ModuleLoader__.load({
           ? react.createElement(
               "div",
               { style: s.stats },
-              react.createElement("span", null, `节点 ${String(stats.nodes)}`),
-              react.createElement("span", null, `观察 ${String(stats.observations)}`),
-              react.createElement("span", null, `过程 ${String(stats.procedures)}`),
+              react.createElement("span", null, `记忆 ${String(stats.nodes)}`),
+              react.createElement("span", null, `信念 ${String(stats.observations)}`),
+              react.createElement("span", null, `做法 ${String(stats.procedures)}`),
               react.createElement("span", null, `待裁决 ${String(stats.pending)}`)
             )
           : null,
@@ -451,7 +451,7 @@ window.__ModuleLoader__.load({
 
       const summary =
         state.status === "ready"
-          ? `节点 ${String(state.data.nodes)} · 观察 ${String(state.data.observations)} · 过程 ${String(state.data.procedures)} · 待裁决 ${String(state.data.pending)}`
+          ? `记忆 ${String(state.data.nodes)} · 信念 ${String(state.data.observations)} · 做法 ${String(state.data.procedures)} · 待裁决 ${String(state.data.pending)}`
           : state.status === "error"
             ? `统计读取失败：${state.error}`
             : "读取中…";
