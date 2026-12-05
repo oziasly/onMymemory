@@ -1,5 +1,43 @@
 # NexusMemory TODO
 
+## P0/P1 注入链路（2026-12-06）
+
+- [x] `capture` 与 `injectMemory` 拆开；关闭注入不再关闭自动捕获。
+- [x] 动态记忆块按 agent/session 隔离，注册在 `agent.ctx.systemPrompt.section`，
+  不再使用插件全局单槽。
+- [x] 召回 query 改为最近 8 条消息 / 2000 字符，压缩后清空历史。
+- [x] 注入稳定层接入确定性 `memory-index`（≤160 token，给动态命中留 ≥80 token）。
+- [x] 注入动态层支持一跳图扩展（最多 12 节点，扩展出的 hub/project 不占正文）。
+- [x] 入选节点渲染 `contradict` / `supersedes` / `distinct_from` 关系行。
+- [x] RRF 后可选时效软加权（插件默认 30 天半衰期，地板 0.5，保留审计字段）。
+- [ ] 捕获按 `turn/end` 批量 + `(session, turn, rule, statement)` 幂等，
+  减少每条 user 消息一次 Git commit 的碎片。
+- [ ] 重启 DSH Web Host 后做真机验证：双会话不串、`injectMemory=false` 仍捕获、
+  稳定索引/图扩展/关系行确实进入注入。
+
+## P2：能力评测（优先）
+
+- [ ] 新增 `bench/capability.mjs` 与固定 fixture：
+  - 抽取、多跳、更新、时序、弃答五类；
+  - 离线指标：`recall@5`、注入精度、旧值泄漏率、注入 token；
+  - 可选端到端：答案正确率、弃答准确率、记忆开/关 token 对比；
+  - 先做 20–30 道中文小题，离线部分进 CI。
+- [ ] 为稳定索引、图扩展、关系渲染、时效衰减各保留一条回归用例，
+  防止后续调参把当前收益吃掉。
+
+## P2：生命周期与审计
+
+- [ ] 软删/恢复：默认 tombstone（`storage/trash/` 或 `deleted_at`），
+  检索/注入排除，增加 restore；物理清理单独命令、默认 dry-run，
+  文档明确 Git 历史仍保留。
+- [ ] 时间窗最小实现：OKF 可选 `valid_from` / `valid_to`，`nexus_query`
+  支持 `as_of`；`supersedes` 时把旧节点 `valid_to` 设为新节点 `valid_from`。
+  不复制六态时效，等真实需求出现再扩展。
+- [ ] 写入收据：追加式 `storage/audit/receipts.jsonl` 或 SQLite 表，
+  记录 operation / node_id / disposition / conflicts / session / source_hash。
+- [ ] 面板展示每条注入的来源路径：稳定索引 / 直接命中 / 图扩展 / 关系行，
+  便于排查“为什么模型看到了这条”。
+
 ## Done（2026-12-06）：来源有效性 + 常驻索引
 
 - 来源有效性（P1）：`raw_sources[].sha256` 在召回时校验（按 size/mtime 缓存），
@@ -75,7 +113,7 @@
 - [ ] `remember` 幂等复用目前不会更新新传入的 `source` / `observed_at`；
   决定是否补“仅在字段缺失时填充”，避免重复写。
 - [ ] 检索支持 `fact_kind` 过滤（`kind=config|state`）并补测试。
-- [ ] 把 `memory-index` 默认接进 DSH 每轮注入（配置开关 + 小预算），
+- [x] 把 `memory-index` 默认接进 DSH 每轮注入（`injectStableIndex`，小预算），
   这是解决“模型不主动调工具”的下一步。
 
 ## P1: Replace Provider Stubs With Real Capabilities
