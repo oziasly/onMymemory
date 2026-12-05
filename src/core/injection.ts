@@ -12,11 +12,12 @@
 
 import { createHash } from "node:crypto";
 import { readOkfNode } from "./okf.js";
-import { searchNodes } from "./graph.js";
-import { estimateTokens } from "./context-activation.js";
+import { expandSubgraph, getEdgesForNodes, searchNodes } from "./graph.js";
+import { estimateTokens, relationLines } from "./context-activation.js";
 import { checkNodeSources } from "./freshness.js";
 import { buildMemoryIndex } from "./memory-index.js";
 import type { ScopeSpec } from "./scope.js";
+import type { GraphEdge } from "../types/schema.js";
 import type { NexusDatabase } from "../storage/sqlite.js";
 
 /** 协议标签：模型据此识别"这是记忆"，也便于入库时剥离（防伪造协议块）。 */
@@ -44,6 +45,12 @@ export type InjectionOptions = {
   stableIndexBudgetTokens?: number;
   /** 检索结果的时间衰减半衰期（天）；0 = 关闭。默认关，插件显式传 30。 */
   decayHalfLifeDays?: number;
+  /** 是否从命中节点沿边扩展一跳（只读，不写激活反馈）。默认关。 */
+  includeGraph?: boolean;
+  /** 图扩展最多加入多少个节点，默认 6。 */
+  graphMaxNodes?: number;
+  /** 是否为入选节点渲染 contradict/supersedes/distinct_from 关系行。默认关。 */
+  includeRelations?: boolean;
 };
 
 export type MemoryBlock = {
@@ -121,9 +128,12 @@ type Candidate = {
   type: string;
   confidence?: number;
   score: number;
+  reason: string;
   sourceNote: string;
   fullLine: string;
   indexLine: string;
+  /** 关系行只在节点入选后渲染，避免指向被剪掉的节点。 */
+  relations: string[];
 };
 
 /**
@@ -172,15 +182,47 @@ export function buildMemoryBlock(
   }
 
   const candidates: Candidate[] = [];
+  let relationEdges: GraphEdge[] = [];
   const trimmedQuery = query.trim();
   if (trimmedQuery) {
-    for (const hit of searchNodes(db, trimmedQuery, maxNodes, options.scope, {
+    const hits = searchNodes(db, trimmedQuery, maxNodes, options.scope, {
       decayHalfLifeDays: options.decayHalfLifeDays
-    })) {
+    });
+    const seedIds = hits.map((hit) => hit.id);
+    const seedSet = new Set(seedIds);
+    const seedMax = hits.reduce((max, hit) => Math.max(max, hit.score), 0);
+    const entries: Array<{ id: string; reason: string; score: number }> = hits.map((hit) => ({
+      id: hit.id,
+      reason: hit.reason,
+      score: hit.score
+    }));
+
+    if (options.includeGraph && seedIds.length > 0) {
+      const graph = expandSubgraph(db, seedIds, {
+        maxNodes: Math.min(12, Math.max(maxNodes, options.graphMaxNodes ?? 6)),
+        depth: 2
+      });
+      const known = new Set(entries.map((entry) => entry.id));
+      for (const id of graph.nodeIds) {
+        if (known.has(id)) continue;
+        entries.push({ id, reason: "graph", score: seedMax * 0.5 });
+        known.add(id);
+      }
+      relationEdges = graph.edges;
+    }
+    if (options.includeRelations && relationEdges.length === 0) {
+      relationEdges = getEdgesForNodes(db, entries.map((entry) => entry.id));
+    }
+
+    for (const entry of entries) {
       try {
-        const node = readOkfNode(hit.id);
+        const node = readOkfNode(entry.id);
         // 被否定的观察保留为历史，但不进提示词。
         if (node.metadata.refuted_at) continue;
+        // 扩展出来的 hub/project 只是导航，不占动态正文预算。
+        if (!seedSet.has(entry.id) && (node.metadata.type === "hub" || node.metadata.type === "project")) {
+          continue;
+        }
         const name = node.metadata.name;
         const summary = oneLine(node.content, name, itemChars);
         const confidence = node.metadata.confidence;
@@ -195,18 +237,20 @@ export function buildMemoryBlock(
               : "";
         const meta = [
           confidence === undefined ? "" : `conf ${confidence.toFixed(2)}`,
-          hit.reason,
-          hit.id,
+          entry.reason,
+          entry.id,
         ].filter(Boolean).join(" · ");
         candidates.push({
-          id: hit.id,
+          id: entry.id,
           name,
           type: node.metadata.type,
           confidence,
-          score: hit.score * freshnessFactor,
+          score: entry.score * freshnessFactor,
+          reason: entry.reason,
           sourceNote,
           fullLine: `- [${node.metadata.type}] ${name}${summary ? ` — ${summary}` : ""}（${meta}）${sourceNote ? ` ${sourceNote}` : ""}`,
-          indexLine: `- ${hit.id} · ${name}${sourceNote ? ` ${sourceNote}` : ""}`,
+          indexLine: `- ${entry.id} · ${name}${sourceNote ? ` ${sourceNote}` : ""}`,
+          relations: []
         });
       } catch {
         // OKF 可能在查询与读取之间消失；重建会报告，这里静默跳过。
@@ -214,28 +258,47 @@ export function buildMemoryBlock(
     }
   }
 
-  const body: string[] = [];
   // 来源失效只降权，不剔除：同主题里更新鲜的记忆应优先占预算。
   candidates.sort((a, b) => b.score - a.score);
   let used = estimateTokens(`${head.join("\n")}\n${MEMORY_TAG_CLOSE}`);
+  const picked: Array<{ candidate: Candidate; text: string }> = [];
   const expanded: string[] = [];
   const deferred: Candidate[] = [];
 
   for (const candidate of candidates) {
     const fullCost = estimateTokens(candidate.fullLine);
     if (used + fullCost <= budget) {
-      body.push(candidate.fullLine);
+      picked.push({ candidate, text: candidate.fullLine });
       expanded.push(candidate.id);
       used += fullCost;
       continue;
     }
     const indexCost = estimateTokens(candidate.indexLine);
     if (used + indexCost <= budget) {
-      body.push(candidate.indexLine);
+      picked.push({ candidate, text: candidate.indexLine });
       used += indexCost;
       continue;
     }
     deferred.push(candidate);
+  }
+
+  // 第二趟：节点入选后再渲染关系行，避免指向被预算剪掉的节点。
+  if (options.includeRelations && picked.length > 0) {
+    const selected = new Set(picked.map((entry) => entry.candidate.id));
+    for (const entry of picked) {
+      for (const line of relationLines(db, entry.candidate.id, selected, relationEdges)) {
+        const cost = estimateTokens(`  - ${line}\n`);
+        if (used + cost > budget) break;
+        entry.candidate.relations.push(line);
+        used += cost;
+      }
+    }
+  }
+
+  const body: string[] = [];
+  for (const entry of picked) {
+    body.push(entry.text);
+    for (const line of entry.candidate.relations) body.push(`  - ${line}`);
   }
 
   // 尾部提示：还剩多少条没展开——让模型知道"库里有，但没塞进预算"。

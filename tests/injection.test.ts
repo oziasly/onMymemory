@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createNode } from "../src/core/evolution.js";
+import { addRelation, createNode } from "../src/core/evolution.js";
 import { openDatabase, initDb } from "../src/storage/sqlite.js";
 import {
   buildMemoryBlock,
@@ -160,6 +160,29 @@ describe("buildMemoryBlock", () => {
 
     const withoutIndex = buildMemoryBlock(db, "", { projectId: "demo", includeStableIndex: false });
     expect(withoutIndex.text).not.toContain("常驻索引");
+  });
+
+  it("可选图扩展：命中节点的一跳邻居也能进入注入", () => {
+    const db = freshDb();
+    createNode({ id: "graph/seed", name: "图扩展种子", type: "claim", summary: "图扩展种子的正文。" }, {}, db);
+    createNode({ id: "graph/neighbor", name: "邻居文档", type: "claim", summary: "只有沿边才找得到的邻居。" }, {}, db);
+    addRelation("graph/seed", "graph/neighbor", "related_to", {}, {}, db);
+
+    const withoutGraph = buildMemoryBlock(db, "图扩展种子");
+    expect(withoutGraph.text).not.toContain("邻居文档");
+
+    const withGraph = buildMemoryBlock(db, "图扩展种子", { includeGraph: true });
+    expect(withGraph.text).toContain("邻居文档");
+  });
+
+  it("可选关系渲染：入选节点之间的矛盾会显示在注入里", () => {
+    const db = freshDb();
+    createNode({ id: "relation/a", name: "端口规则 A", type: "claim", summary: "服务端口是 3080。" }, {}, db);
+    createNode({ id: "relation/b", name: "端口规则 B", type: "claim", summary: "服务端口是 3081。" }, {}, db);
+    addRelation("relation/a", "relation/b", "contradict", {}, {}, db);
+
+    const block = buildMemoryBlock(db, "端口规则", { includeGraph: true, includeRelations: true });
+    expect(block.text).toContain("Conflicts with");
   });
 
   it("scope 过滤生效：project scope 下不返回 user 平面节点", () => {

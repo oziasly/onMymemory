@@ -74,6 +74,8 @@ agent.cordis.yml`，或 `$DSH_HOME/.agent-presets/<id>/agent.cordis.yml`）每�
 | `injectBudget` | 600 | 单会话注入块 token 预算（100..4000） |
 | `injectMaxNodes` | 6 | 注入块最多展开的节点数 |
 | `injectStableIndex` | `true` | 在注入块里加一段确定性的“常驻索引”（最多约 160 token） |
+| `injectGraph` | `true` | 从命中节点沿边扩展一跳，把相关节点带进注入（只读，不写激活反馈） |
+| `injectRelations` | `true` | 为入选节点渲染 `contradict` / `supersedes` / `distinct_from` 关系行 |
 | `recallDecayHalfLifeDays` | 30 | 检索时效半衰期（天）；`0` 关闭，老记忆最多损失一半排序分 |
 | `capture` | `light` | 自动捕获：`off` / `light`（只认显式指令）/ `eager`（额外认槽位事实） |
 | `report` | `true` | 通过宿主 web 服务器提供面板与快照页 |

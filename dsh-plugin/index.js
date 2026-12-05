@@ -146,6 +146,8 @@ function normalizeConfig(raw) {
     injectBudget,
     injectMaxNodes: Number(config.injectMaxNodes ?? 6),
     injectStableIndex: config.injectStableIndex !== false,
+    injectGraph: config.injectGraph !== false,
+    injectRelations: config.injectRelations !== false,
     recallDecayHalfLifeDays,
     capture,
     log: config.log !== false
@@ -375,6 +377,8 @@ async function applyPlugin(ctx, rawConfig) {
           budgetTokens: config.injectBudget,
           maxNodes: config.injectMaxNodes,
           includeStableIndex: config.injectStableIndex,
+          includeGraph: config.injectGraph,
+          includeRelations: config.injectRelations,
           decayHalfLifeDays: config.recallDecayHalfLifeDays
         });
         if (!block.text) {
@@ -387,6 +391,8 @@ async function applyPlugin(ctx, rawConfig) {
               budgetTokens: config.injectBudget,
               maxNodes: config.injectMaxNodes,
               includeStableIndex: config.injectStableIndex,
+              includeGraph: config.injectGraph,
+              includeRelations: config.injectRelations,
               decayHalfLifeDays: config.recallDecayHalfLifeDays
             });
             if (profileOnly.text) {

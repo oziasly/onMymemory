@@ -73,7 +73,7 @@ const RELATION_LABELS: Record<string, (other: string, otherId: string) => string
   distinct_from: (other, otherId) => `≠ Distinct from ${other} (${otherId}) — 人已裁定两者不是同一件事`
 };
 
-function relationLines(
+export function relationLines(
   db: NexusDatabase,
   nodeId: string,
   selected: Set<string>,
