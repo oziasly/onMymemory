@@ -70,8 +70,8 @@ agent.cordis.yml`，或 `$DSH_HOME/.agent-presets/<id>/agent.cordis.yml`）每�
 | `mode` | `facade` | 工具注册模式。`facade`（默认）只注册 6 个精简门面工具（`nexus_query`/`nexus_remember`/`nexus_write`/`nexus_review`/`nexus_ingest`/`nexus_maintain`）；`full` 注册全部 22 个 |
 | `projectFromWorkspace` | `true` | 从会话 cwd 推导项目 id（只采用已存在的项目平面） |
 | `projectMap` | 无 | 目录名 → 项目 id 的显式映射，如 `{ onMymemory: nexusmemory }` |
-| `injectMemory` | `true` | 每轮注入相关记忆块 |
-| `injectBudget` | 600 | 注入块 token 预算（100..4000） |
+| `injectMemory` | `true` | 每轮注入相关记忆块；只控制“读”，不影响 `capture` 的“写”。记忆块按 agent/session 隔离 |
+| `injectBudget` | 600 | 单会话注入块 token 预算（100..4000） |
 | `injectMaxNodes` | 6 | 注入块最多展开的节点数 |
 | `capture` | `light` | 自动捕获：`off` / `light`（只认显式指令）/ `eager`（额外认槽位事实） |
 | `report` | `true` | 通过宿主 web 服务器提供面板与快照页 |

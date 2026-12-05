@@ -29,6 +29,7 @@ import { ensureStorageDirs } from "../dist/src/config.js";
 import { decideProposal, dismissProposal, listProposals, summarizeProposal } from "../dist/src/core/proposals.js";
 import { openDatabase } from "../dist/src/storage/sqlite.js";
 import { checkReadAuth, checkWriteAuth } from "../dist/src/server/panel-auth.js";
+import { attachAgentMemorySection, SessionState, sessionIdOf } from "./session-state.js";
 
 export const name = "nexusmemory";
 export const inject = ["tools", "systemPrompt"];
@@ -259,6 +260,8 @@ export async function apply(ctx, rawConfig = {}) {
 async function applyPlugin(ctx, rawConfig) {
   const config = normalizeConfig(rawConfig);
   const storageRoot = config.storageRoot ?? process.env.NEXUS_ROOT ?? process.cwd();
+  // 注入开关与存储/捕获无关；没有 section 能力时直接关闭动态记忆，绝不退回全局单槽。
+  const memoryEnabled = config.injectMemory && Boolean(ctx.systemPrompt?.section);
   if (config.storageRoot) {
     process.env.NEXUS_ROOT = config.storageRoot;
   }
@@ -276,7 +279,7 @@ async function applyPlugin(ctx, rawConfig) {
   diag(
     `apply: tools=${Boolean(ctx.tools?.register)} section=${Boolean(ctx.systemPrompt?.section)} ` +
       `context=${Boolean(ctx.systemPrompt?.context)} on=${Boolean(ctx.on)} ` +
-      `inject=${config.injectMemory} capture=${config.capture} scope=${config.project ? "project" : config.projectFromWorkspace ? "workspace" : "all"}`
+      `inject=${memoryEnabled} capture=${config.capture} scope=${config.project ? "project" : config.projectFromWorkspace ? "workspace" : "all"}`
   );
   for (const def of defs) {
     const disposer = ctx.tools.register({
@@ -306,17 +309,19 @@ async function applyPlugin(ctx, rawConfig) {
       text: buildGuidance(
         config.project,
         config.mode,
-        config.injectMemory,
+        memoryEnabled,
         config.project ? "project" : config.projectFromWorkspace ? "workspace" : "all"
       )
     });
     if (typeof disposeSection === "function") disposers.push(disposeSection);
   }
 
-  // 动态层：记忆块。组装期只读缓存，真正的检索在事件回调里做。
-  let memory = { text: "", hash: "", tokens: 0 };
+  // 动态层：每个会话一份记忆块；组装期只读缓存，真正的检索在事件回调里做。
+  const sessionState = new SessionState();
+  const captureEnabled = config.capture !== "off";
 
-  if (config.injectMemory) {
+  // report 是独立能力：即使注入/捕获都关，面板仍可读库。
+  if (memoryEnabled || captureEnabled || config.report) {
     const { buildMemoryBlock } = await import("../dist/src/core/injection.js");
     const { deriveProjectId } = await import("../dist/src/core/workspace.js");
 
@@ -327,6 +332,7 @@ async function applyPlugin(ctx, rawConfig) {
      *    避免把目录名当成新项目、劈出平行平面；
      * 3. 都不成立则不限定作用域，捕获落 user/。
      */
+    const warnedNewWorkspace = new Set();
     const resolveScope = (session, db) => {
       if (config.project) return { scope: `project:${config.project}`, projectId: config.project };
       if (!config.projectFromWorkspace) return { scope: undefined, projectId: undefined };
@@ -350,46 +356,46 @@ async function applyPlugin(ctx, rawConfig) {
       }
       return { scope: `project:${pid}`, projectId: pid };
     };
-    const warnedNewWorkspace = new Set();
-    let currentScope = config.project ? { scope: `project:${config.project}`, projectId: config.project } : undefined;
 
-    // 串行化刷新：一轮内可能有多次事件，只跑一次检索；期间的请求合并成最后一次。
-    let busy = false;
-    let queued = null;
-
-    const runRefresh = async (query) => {
+    const runRefresh = async (sessionKey, query) => {
       try {
+        const scope = sessionState.getScope(sessionKey);
         const block = buildMemoryBlock(getDb(), query, {
           // 作用域每轮按会话工作区解析（见 resolveScope）。
-          scope: currentScope?.scope,
-          projectId: currentScope?.projectId,
+          scope: scope?.scope,
+          projectId: scope?.projectId,
           budgetTokens: config.injectBudget,
           maxNodes: config.injectMaxNodes
         });
         if (!block.text) {
           // 查询没命中时也要有"项目在还是不在"的信息：用空查询重建一次
           // （buildMemoryBlock 会给项目行 + 条目数），否则整块会消失。
-          if (currentScope?.projectId) {
+          if (scope?.projectId) {
             const profileOnly = buildMemoryBlock(getDb(), "", {
-              scope: currentScope.scope,
-              projectId: currentScope.projectId,
+              scope: scope.scope,
+              projectId: scope.projectId,
               budgetTokens: config.injectBudget,
               maxNodes: config.injectMaxNodes
             });
             if (profileOnly.text) {
-              memory = profileOnly;
-              if (config.log) diag(`refresh: query=${query.slice(0, 24)} → profile-only ${profileOnly.text.length}chars`);
+              sessionState.setBlock(sessionKey, profileOnly);
+              if (config.log) {
+                diag(`refresh: session=${sessionKey} query=${query.slice(0, 24)} → profile-only ${profileOnly.text.length}chars`);
+              }
               return;
             }
           }
-          memory = { text: "", hash: "", tokens: 0 };
+          sessionState.setBlock(sessionKey, undefined);
           return;
         }
-        if (block.hash === memory.hash) return;
-        memory = block;
+        if (block.hash === sessionState.getBlock(sessionKey).hash) return;
+        sessionState.setBlock(sessionKey, block);
         if (diagRefreshCount < 3) {
           diagRefreshCount += 1;
-          diag(`refresh#${diagRefreshCount}: query=${query.slice(0, 24)} → ${block.text.length}chars, ${block.nodeIds.length} nodes`);
+          diag(
+            `refresh#${diagRefreshCount}: session=${sessionKey} query=${query.slice(0, 24)} → ` +
+              `${block.text.length}chars, ${block.nodeIds.length} nodes`
+          );
         }
         if (config.log) {
           optionalService(ctx, "logger")?.info?.(
@@ -397,55 +403,40 @@ async function applyPlugin(ctx, rawConfig) {
           );
         }
       } catch (error) {
-        // 注入失败不能让对话失败：保持上一份快照，只记日志。
+        // 注入失败不能让对话失败：保持该会话上一份快照，只记日志。
         optionalService(ctx, "logger")?.warn?.(`[nexusmemory] memory block refresh failed: ${error?.message ?? error}`);
       }
     };
 
-    const refresh = (query) => {
+    const refresh = (sessionKey, query) => {
+      if (!memoryEnabled) return;
       const next = (query ?? "").trim();
-      if (!next && !config.project) {
-        memory = { text: "", hash: "", tokens: 0 };
+      const entry = sessionState.ensure(sessionKey);
+      if (!next && !entry.scope?.projectId) {
+        sessionState.setBlock(sessionKey, undefined);
         return;
       }
-      if (busy) {
-        queued = next;
+      if (entry.busy) {
+        entry.queued = next;
         return;
       }
-      busy = true;
-      void runRefresh(next).finally(() => {
-        busy = false;
-        const pending = queued;
-        queued = null;
-        if (pending !== null && pending !== next) refresh(pending);
+      entry.busy = true;
+      void runRefresh(sessionKey, next).finally(() => {
+        entry.busy = false;
+        const pending = entry.queued;
+        entry.queued = null;
+        if (pending !== null && pending !== next) refresh(sessionKey, pending);
       });
     };
 
     let assemblyCalls = 0;
     /**
-     * 注入通道：用 `section` 而不是 `context`。
+     * 注入通道：用 agent 自己的 `section`，而不是全局 section。
      *
      * `context`（runtime context）在这个宿主上 provider 会被调用，但内容没有进入
      * 最终提示词（实测 assemble 拿到 0 字符，且请求里查不到块）。`section` 是
-     * 已经被证实的通道——静态使用规范就是通过它进到提示词的。
-     * 两者都支持"每次组装求值"的 provider，所以能力上没有损失。
+     * 已经被证实的通道——但必须注册在 `agent.ctx` 下，否则所有会话共用一个槽。
      */
-    const memorySection = () => {
-      assemblyCalls += 1;
-      if (assemblyCalls <= 3) diag(`assemble#${assemblyCalls}: block=${memory.text.length}chars via section`);
-      return memory.text;
-    };
-
-    if (ctx.systemPrompt?.section) {
-      const disposeMemorySection = ctx.systemPrompt.section({
-        name: "nexusmemory-memory",
-        order: 950,
-        // 记忆正文可能含 {{ }}，必须关闭变量插值，否则整个 prompt 组装会抛错。
-        interpolate: false,
-        text: memorySection
-      });
-      if (typeof disposeMemorySection === "function") disposers.push(disposeMemorySection);
-    }
 
     /**
      * 可见性面板的 HTTP 出口。
@@ -680,24 +671,27 @@ async function applyPlugin(ctx, rawConfig) {
 
     let diagEventCount = 0;
     let diagRefreshCount = 0;
+    let sectionWarned = false;
     const seenCapture = new Set();
-    const captureModule = config.capture === "off"
-      ? null
-      : await import("../dist/src/core/capture.js");
+    const captureModule = captureEnabled ? await import("../dist/src/core/capture.js") : null;
 
     const capture = (text, sessionId) => {
       if (!captureModule) return;
       // 没声明 project 时，捕获默认落到用户平面（跨项目偏好/约定），
       // 否则 remember 会退回 legacy 全局前缀（claim/、decision/），更难回收。
       const key = createHash("sha1").update(`${sessionId}\u0000${text}`).digest("hex").slice(0, 16);
-      // 事件可能被重放（重启/续跑），同一段文本只处理一次。
+      // 事件可能被重放（重启/续跑），同一段文本只处理一次；集合有界防长期泄漏。
       if (seenCapture.has(key)) return;
       seenCapture.add(key);
+      if (seenCapture.size > 512) {
+        const oldest = seenCapture.values().next().value;
+        if (oldest !== undefined) seenCapture.delete(oldest);
+      }
       try {
         const result = captureModule.captureText(getDb(), text, {
           mode: config.capture,
           session: sessionId,
-          scope: currentScope?.scope ?? "user"
+          scope: sessionState.getScope(sessionId)?.scope ?? "user"
         });
         if (result.outcomes.length > 0 && config.log) {
           optionalService(ctx, "logger")?.info?.(`[nexusmemory] capture: ${captureModule.formatCaptureReceipt(result)}`);
@@ -708,39 +702,130 @@ async function applyPlugin(ctx, rawConfig) {
       }
     };
 
-    const disposeEvent = ctx.on?.("session/event", (session, event) => {
-      const type = event?.type;
-      if (type === "user/message") {
-        if (diagEventCount < 3) {
-          diagEventCount += 1;
-          const cwd =
-            session?.header?.cwd ?? session?.cwd ?? session?.meta?.cwd ?? cwdFromSessionLog(session?.id) ?? null;
-          diag(
-            `event#${diagEventCount}: sessionKeys=${Object.keys(session ?? {}).join(",")} ` +
-              `eventKeys=${Object.keys(event ?? {}).join(",")} cwd=${cwd} ` +
-              `text=${userMessageText(event).trim().length}chars ` +
-              `scope=${config.project ? "project" : config.projectFromWorkspace ? "workspace" : "all"}`
+    // ── 按 agent 注册动态 section：每个会话只看到自己的记忆块 ──
+    const sectionDisposers = new Map();
+    const registeredAgents = new WeakSet();
+    const registerAgentMemory = (agent) => {
+      if (!memoryEnabled || !agent || typeof agent !== "object" || registeredAgents.has(agent)) return;
+      registeredAgents.add(agent);
+      const sessionKey = String(agent.id ?? "");
+      if (!sessionKey) return;
+      const dispose = attachAgentMemorySection(agent, (id) => {
+        assemblyCalls += 1;
+        if (assemblyCalls <= 3) {
+          diag(`assemble#${assemblyCalls}: session=${id} block=${sessionState.getText(id).length}chars via scoped section`);
+        }
+        return sessionState.getText(id);
+      });
+      if (!dispose) {
+        if (!sectionWarned) {
+          sectionWarned = true;
+          optionalService(ctx, "logger")?.warn?.(
+            "[nexusmemory] agent 作用域的 systemPrompt.section 不可用，已关闭动态注入（不会退回全局单槽）"
           );
         }
-        const message = event?.message ?? event;
-        // 别的插件注入的消息不作为捕获来源（防回声）。
+        return;
+      }
+      sectionDisposers.set(sessionKey, dispose);
+      // 注册时就把作用域和项目行准备好，首轮也有内容；检索仍由 user/message 触发。
+      const scope = resolveScope(agent.session, getDb());
+      sessionState.setScope(sessionKey, scope);
+      if (memoryEnabled) void Promise.resolve().then(() => refresh(sessionKey, ""));
+    };
+
+    const disposeAgentCreated = ctx.on?.("agent/created", ({ agent }) => registerAgentMemory(agent));
+    if (typeof disposeAgentCreated === "function") disposers.push(disposeAgentCreated);
+
+    const disposeAgentDisposed = ctx.on?.("agent/disposed", ({ agent }) => {
+      const sessionKey = String(agent?.id ?? "");
+      if (!sessionKey) return;
+      const dispose = sectionDisposers.get(sessionKey);
+      if (typeof dispose === "function") {
+        try {
+          dispose();
+        } catch {
+          // agent 作用域可能已先行释放。
+        }
+      }
+      sectionDisposers.delete(sessionKey);
+      sessionState.remove(sessionKey);
+    });
+    if (typeof disposeAgentDisposed === "function") disposers.push(disposeAgentDisposed);
+
+    // 插件可能晚于已有 agent 加载：补注册一次。
+    const agentRegistry = optionalService(ctx, "agents");
+    const existingAgents = typeof agentRegistry?.list === "function" ? agentRegistry.list() : [];
+    if (Array.isArray(existingAgents)) {
+      for (const agent of existingAgents) registerAgentMemory(agent);
+    }
+
+    const disposeEvent = ctx.on?.("session/event", (session, event) => {
+      const sessionKey = sessionIdOf(session);
+      const type = event?.type;
+
+      // 压缩/清空后，旧注入已不在模型上下文中；只清最近消息，不丢记忆块之外的状态。
+      if (type === "compaction/end" && !event?.data?.error) {
+        sessionState.clearHistory(sessionKey);
+        return;
+      }
+
+      // 助手消息只进入 query 历史（帮助理解“这个/那个”），不作为捕获来源。
+      if (type === "assistant/message") {
+        if (!memoryEnabled) return;
+        const message = event?.data?.message ?? event?.message ?? event?.data ?? event;
         const sourceKind = String(message?.source?.kind ?? "");
         if (sourceKind.startsWith("plugin:")) return;
         const text = userMessageText(event).trim();
-        if (!text) return;
-        // 每轮按会话的工作区刷新作用域（同一进程里可能切换工作区）。
-        currentScope = resolveScope(session, getDb());
-        if (diagEventCount <= 3) diag(`resolved: pid=${currentScope?.projectId ?? "-"} scope=${currentScope?.scope ?? "-"}`);
-        refresh(text.slice(0, 200));
-        capture(text, String(session?.id ?? "default"));
+        if (text) sessionState.appendMessage(sessionKey, "assistant", text);
+        return;
       }
-      // turn/start 刻意不刷新：它与 user/message 的到达顺序不确定，用它清空/重建
-      // 会把刚算好的记忆块抹掉；项目画像已在 apply 的首次 refresh 里建立。
+
+      if (type !== "user/message") return;
+      if (!memoryEnabled && !captureEnabled) return;
+
+      if (diagEventCount < 3) {
+        diagEventCount += 1;
+        const cwd =
+          session?.header?.cwd ?? session?.cwd ?? session?.meta?.cwd ?? cwdFromSessionLog(session?.id) ?? null;
+        diag(
+          `event#${diagEventCount}: session=${sessionKey} sessionKeys=${Object.keys(session ?? {}).join(",")} ` +
+            `eventKeys=${Object.keys(event ?? {}).join(",")} cwd=${cwd} ` +
+            `text=${userMessageText(event).trim().length}chars ` +
+            `scope=${config.project ? "project" : config.projectFromWorkspace ? "workspace" : "all"}`
+        );
+      }
+
+      const message = event?.data?.message ?? event?.message ?? event?.data ?? event;
+      // 别的插件注入的消息不作为捕获来源（防回声）。
+      const sourceKind = String(message?.source?.kind ?? "");
+      if (sourceKind.startsWith("plugin:")) return;
+      const text = userMessageText(event).trim();
+      if (!text) return;
+
+      // 作用域按会话存，不再用一个全局 currentScope。
+      const scope = resolveScope(session, getDb());
+      sessionState.setScope(sessionKey, scope);
+      if (diagEventCount <= 3) diag(`resolved: session=${sessionKey} pid=${scope?.projectId ?? "-"} scope=${scope?.scope ?? "-"}`);
+
+      // 用最近消息构造 query；先构造再 append，当前消息不会被算两次。
+      if (memoryEnabled) refresh(sessionKey, sessionState.buildQuery(sessionKey, text));
+      if (captureEnabled) capture(text, sessionKey);
+      sessionState.appendMessage(sessionKey, "user", text);
     });
     if (typeof disposeEvent === "function") disposers.push(disposeEvent);
 
-    // 首次装载就先渲染一次，避免第一轮没有记忆块（异步，不阻塞 apply）。
-    void Promise.resolve().then(() => refresh(""));
+    // agent-scoped section 会随 agent 释放；这里再兜底一次并清空会话缓存。
+    disposers.push(() => {
+      for (const dispose of sectionDisposers.values()) {
+        try {
+          dispose();
+        } catch {
+          // 已由 agent 作用域释放：忽略重复释放。
+        }
+      }
+      sectionDisposers.clear();
+      sessionState.clear();
+    });
   }
 
   // 双保险：ctx 注册会自动清理；显式 disposer 在 fiber 卸载时逆序释放。
@@ -769,7 +854,7 @@ async function applyPlugin(ctx, rawConfig) {
   if (stale && config.log) optionalService(ctx, "logger")?.warn?.(`[nexusmemory] ${stale}`);
   if (config.log) {
     optionalService(ctx, "logger")?.info?.(
-      `[nexusmemory] ${defs.length} tools (${config.mode}) · inject=${config.injectMemory ? `${config.injectBudget}tok` : "off"} · capture=${config.capture} · ` +
+      `[nexusmemory] ${defs.length} tools (${config.mode}) · inject=${memoryEnabled ? `${config.injectBudget}tok` : "off"} · capture=${config.capture} · ` +
         `memory=${storageRoot}${stale ? " · 构建已过期，需重启宿主" : ""}`
     );
   }

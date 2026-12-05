@@ -9,6 +9,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "pretest": "npm run build",
     "test": "vitest run",
     "dev": "node --import tsx src/server/mcp-server.ts",
     "init-storage": "node --import tsx src/cli/init-storage.ts",
