@@ -171,6 +171,9 @@ export function activateContext(
         source_type: provenance.source_type,
         verified_by: provenance.verified_by,
         verified_at: okf.metadata.verified_at,
+        source: okf.metadata.source,
+        observed_at: okf.metadata.observed_at,
+        fact_kind: okf.metadata.fact_kind,
         raw_source_count: provenance.raw_source_count,
         evidence_count: provenance.evidence_count,
         stale_since: okf.metadata.stale_since,
@@ -193,8 +196,14 @@ export function activateContext(
 
   const provenanceOf = (node: ContextNode): string => {
     const base = `Source type: ${node.source_type ?? "unknown"}\nConfidence: ${node.confidence?.toFixed(2) ?? "unknown"}\nVerified by: ${node.verified_by ?? "none"}\nRaw sources: ${node.raw_source_count ?? 0}\nEvidence edges: ${node.evidence_count ?? 0}`;
+    const extras = [
+      node.fact_kind ? `Fact kind: ${node.fact_kind}` : "",
+      node.source ? `Source: ${node.source}` : "",
+      node.observed_at ? `Observed at: ${node.observed_at}` : ""
+    ].filter(Boolean);
     const warning = node.source_summary ? formatSourceWarning(node.source_summary) : null;
-    return warning ? `${base}\n${warning}` : base;
+    const lines = [base, ...extras, ...(warning ? [warning] : [])];
+    return lines.join("\n");
   };
 
   // 第一趟：决定谁能进预算。装不下正文的降级成索引行；索引行也装不下才算剪掉。

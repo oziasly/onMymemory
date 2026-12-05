@@ -151,7 +151,7 @@ activate_context(query, budget)
 | `npm run init-storage` | 初始化存储与索引 Git 仓库 |
 | `npm run search-nodes -- "<q>" [limit] [scope]` | 四路检索，返回候选与命中理由 |
 | `npm run activate-context -- "<q>" [budget] [scope]` | 组装可注入提示词的记忆包 |
-| `npm run remember -- "<fact>" [type] [name]` | 对话式沉淀一条事实 |
+| `npm run remember -- "<fact>" [type] [name] [--source <ref>] [--observed-at <ISO>] [--kind config\|state]` | 对话式沉淀一条事实；`config` 需来源，`state` 默认记录观察时间 |
 | `npm run rebuild-index` / `validate-index` | 从 Markdown 重建 / 校验索引 |
 | `npm run enqueue-ingest -- <file>` + `run-ingest-job -- <job>` | 原始文件摄入（两步） |
 | `npm run list-proposals` / `decide-proposal -- <id> <action>` | 人工裁决队列 |

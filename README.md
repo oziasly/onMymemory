@@ -227,14 +227,23 @@ Settle a fact from conversation into the index (PRD §3.3) — the natural way f
 an AI to persist what matters mid-dialogue:
 
 ```json
-{ "statement": "黄灯是红灯前的过渡信号，车辆应减速准备停止。", "type": "claim", "parent_hubs": ["projects/nexusmemory"] }
+{
+  "statement": "服务默认端口是 3000。",
+  "type": "claim",
+  "source": "config/default.yml:12",
+  "observed_at": "2026-12-01T00:00:00Z",
+  "fact_kind": "config",
+  "parent_hubs": ["projects/nexusmemory"]
+}
 ```
 
 - Node name is auto-derived from the first sentence (or pass `name` explicitly).
+- `fact_kind: "config"` marks a durable configuration fact and requires `source` or `raw_sources`; `fact_kind: "state"` marks current state and defaults `observed_at` to now.
+- `source` is human-readable provenance (URL / doc path / config key); it is separate from `source_type` (category) and `raw_sources` (hashed files).
 - Full write pipeline: mutation queue, file lock, similarity detection (merge
   proposals), SQLite sync, one Git commit.
 - Idempotent: re-remembering the same fact reuses the existing node (`reused: true`).
-- CLI: `npm run remember -- "some fact" [type] [name]`.
+- CLI: `npm run remember -- "some fact" [type] [name] --source <ref> --observed-at <ISO> --kind config|state`.
 
 ## Memory Provenance, Low-Confidence Downweighting, and Conflict Prompts
 
@@ -244,6 +253,9 @@ To avoid amplifying wrong knowledge, every OKF node can carry provenance metadat
 - `source_type`: `raw` | `conversation` | `inference` | `human_confirmed` | ...
 - `verified_by`: `user` | `ai` | `raw` | `none` | ...
 - `verified_at`: optional timestamp of human/AI verification.
+- `source`: human-readable source reference (URL / doc path / config key).
+- `observed_at`: when the fact was observed (distinct from `created_at`).
+- `fact_kind`: `config` (durable configuration) or `state` (current state).
 
 `remember` defaults conversation memory to `confidence: 0.5`,
 `source_type: "conversation"`, `verified_by: "none"`. Ingest-created file and

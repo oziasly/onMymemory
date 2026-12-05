@@ -85,6 +85,12 @@ export type CreateNodeInput = {
   confidence?: number;
   source_type?: string;
   verified_by?: string;
+  /** Human-readable source reference (URL / doc path / config key). */
+  source?: string;
+  /** When the fact was observed (ISO 8601). */
+  observed_at?: string;
+  /** config = durable configuration; state = current state that goes stale. */
+  fact_kind?: "config" | "state";
   /** 过程性记忆（type=procedure）专用。 */
   steps?: string[];
   preconditions?: string[];
@@ -123,6 +129,9 @@ export function createNode(input: CreateNodeInput, source: MutationSource = {}, 
         confidence: input.confidence,
         source_type: input.source_type,
         verified_by: input.verified_by,
+        source: input.source,
+        observed_at: input.observed_at,
+        fact_kind: input.fact_kind,
         steps: input.steps,
         preconditions: input.preconditions,
         success_count: input.success_count,
@@ -183,6 +192,9 @@ export function updateNode(
     source_type?: string;
     verified_by?: string;
     verified_at?: string;
+    source?: string;
+    observed_at?: string;
+    fact_kind?: "config" | "state";
     /** `null` clears the flag; a timestamp marks the node as needing re-verification. */
     stale_since?: string | null;
   },
@@ -206,6 +218,9 @@ export function updateNode(
         source_type: patch.source_type ?? node.metadata.source_type,
         verified_by: patch.verified_by ?? node.metadata.verified_by,
         verified_at: patch.verified_at ?? node.metadata.verified_at,
+        source: patch.source ?? node.metadata.source,
+        observed_at: patch.observed_at ?? node.metadata.observed_at,
+        fact_kind: patch.fact_kind ?? node.metadata.fact_kind,
         stale_since:
           patch.stale_since === null
             ? undefined
@@ -384,6 +399,12 @@ export type RememberInput = {
   source_type?: string;
   /** Who verified this memory; defaults to "none". */
   verified_by?: string;
+  /** Human-readable source reference (URL / doc path / config key). */
+  source?: string;
+  /** When the fact was observed (ISO 8601); defaults to now for fact_kind=state. */
+  observed_at?: string;
+  /** config = durable configuration; state = current state that goes stale. */
+  fact_kind?: "config" | "state";
 };
 
 /** Derive a short human-readable name from the first sentence of a statement. */
@@ -479,6 +500,35 @@ export function rememberIdPrefix(input: Pick<RememberInput, "id" | "scope" | "pa
   return (input.type ?? "claim").replace("/", "_");
 }
 
+function normalizeFactKind(value: unknown): "config" | "state" | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  if (value !== "config" && value !== "state") {
+    throw new Error(`fact_kind must be "config" or "state", got ${JSON.stringify(value)}`);
+  }
+  return value;
+}
+
+function normalizeSourceRef(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.length > 500) throw new Error("source is too long (max 500 chars)");
+  return trimmed;
+}
+
+function normalizeObservedAt(value: unknown, factKind?: "config" | "state"): string | undefined {
+  if (value === undefined || value === null || value === "") {
+    // 当前状态没有观察时间就失去意义：默认记为“此刻”。
+    return factKind === "state" ? nowIso() : undefined;
+  }
+  if (typeof value !== "string") throw new Error("observed_at must be an ISO timestamp string");
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) {
+    throw new Error(`observed_at is not a valid timestamp: ${JSON.stringify(value)}`);
+  }
+  return parsed.toISOString();
+}
+
 /**
  * Dialogue-driven memory entry point (PRD §3.3): settle a fact from
  * conversation into the index as an OKF node. A thin, conversation-friendly
@@ -502,6 +552,12 @@ export function remember(
 } {
   const statement = input.statement.trim();
   if (!statement) throw new Error("remember requires a non-empty statement");
+  const factKind = normalizeFactKind(input.fact_kind);
+  const sourceRef = normalizeSourceRef(input.source);
+  const observedAt = normalizeObservedAt(input.observed_at, factKind);
+  if (factKind === "config" && !sourceRef && (input.raw_sources?.length ?? 0) === 0) {
+    throw new Error("remember: fact_kind=config requires source or raw_sources");
+  }
   const type = input.type ?? "claim";
   const name = input.name?.trim() || statementToName(statement);
   const explicitId = input.id?.trim();
@@ -527,7 +583,10 @@ export function remember(
     raw_sources: input.raw_sources,
     confidence: input.confidence ?? 0.5,
     source_type: input.source_type ?? "conversation",
-    verified_by: input.verified_by ?? "none"
+    verified_by: input.verified_by ?? "none",
+    source: sourceRef,
+    observed_at: observedAt,
+    fact_kind: factKind
   }, { ...source, reason: input.reason ?? source.reason }, db);
 }
 

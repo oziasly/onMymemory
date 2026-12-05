@@ -3,6 +3,7 @@ import "./test-utils.js";
 import { remember, statementToName } from "../src/core/evolution.js";
 import { openDatabase } from "../src/storage/sqlite.js";
 import { readOkfNode } from "../src/core/okf.js";
+import { activateContext } from "../src/core/context-activation.js";
 
 describe("remember (dialogue-driven memory)", () => {
   it("settles a statement into a claim node with an auto-derived name", () => {
@@ -50,6 +51,75 @@ describe("remember (dialogue-driven memory)", () => {
   it("rejects an empty statement", () => {
     const db = openDatabase();
     expect(() => remember({ statement: "   " }, {}, db)).toThrow(/non-empty statement/);
+    db.close();
+  });
+});
+
+describe("remember source / observed_at / fact_kind", () => {
+  it("stores a config fact with a human source and observed time", () => {
+    const db = openDatabase();
+    const result = remember({
+      statement: "服务默认端口是 3000。",
+      id: "projects/p/port_config",
+      name: "Port Config",
+      source: "config/default.yml:12",
+      observed_at: "2026-12-01T00:00:00Z",
+      fact_kind: "config"
+    }, { client: "test" }, db);
+
+    const node = readOkfNode(result.id);
+    expect(node.metadata.source).toBe("config/default.yml:12");
+    expect(node.metadata.observed_at).toBe("2026-12-01T00:00:00.000Z");
+    expect(node.metadata.fact_kind).toBe("config");
+    db.close();
+  });
+
+  it("requires a source for config facts", () => {
+    const db = openDatabase();
+    expect(() => remember({
+      statement: "服务默认端口是 3000。",
+      fact_kind: "config"
+    }, {}, db)).toThrow(/config requires source/);
+    db.close();
+  });
+
+  it("defaults observed_at to now for current-state facts", () => {
+    const db = openDatabase();
+    const result = remember({
+      statement: "服务当前运行在 3001 端口。",
+      id: "projects/p/current_port",
+      fact_kind: "state"
+    }, {}, db);
+    const node = readOkfNode(result.id);
+    expect(node.metadata.fact_kind).toBe("state");
+    expect(node.metadata.observed_at).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    db.close();
+  });
+
+  it("rejects invalid observed_at and fact_kind", () => {
+    const db = openDatabase();
+    expect(() => remember({ statement: "某条事实。", observed_at: "not-a-date" }, {}, db))
+      .toThrow(/valid timestamp/);
+    expect(() => remember({ statement: "某条事实。", fact_kind: "volatile" as "config" }, {}, db))
+      .toThrow(/fact_kind/);
+    db.close();
+  });
+
+  it("renders kind, source and observed_at in activated context", () => {
+    const db = openDatabase();
+    remember({
+      statement: "服务默认端口是 3000。",
+      id: "projects/p/port_config_ctx",
+      name: "Port Config Ctx",
+      source: "config/default.yml:12",
+      observed_at: "2026-12-01T00:00:00Z",
+      fact_kind: "config"
+    }, {}, db);
+
+    const result = activateContext(db, "Port Config Ctx", 5000);
+    expect(result.context).toContain("Fact kind: config");
+    expect(result.context).toContain("Source: config/default.yml:12");
+    expect(result.context).toContain("Observed at: 2026-12-01T00:00:00.000Z");
     db.close();
   });
 });

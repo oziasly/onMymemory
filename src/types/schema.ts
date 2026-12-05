@@ -77,6 +77,16 @@ export type OkfMetadata = {
   verified_by?: string;
   verified_at?: string;
   /**
+   * 自由文本来源引用（URL、文档路径、配置项、issue 编号…）。
+   * 与 `source_type`（来源类别）和 `raw_sources`（已哈希的 raw 文件）不同：
+   * 它用于“这条结论从哪来”的人类可读溯源，不参与文件 hash 校验。
+   */
+  source?: string;
+  /** 这条事实被观察到的时间（ISO 8601）；与 created_at / updated_at 区分。 */
+  observed_at?: string;
+  /** `config` = 长期配置/约定；`state` = 会变化的当前状态，需要频繁刷新。 */
+  fact_kind?: "config" | "state";
+  /**
    * 观察层（type=observation）专用：
    * - `stale_since`：出现了尚未纳入的证据，信念需要复核；
    * - `refuted_at`：人已判定这条信念不成立（证据全部保留，不删除）。
@@ -143,6 +153,12 @@ export type ContextNode = {
   source_type?: string;
   verified_by?: string;
   verified_at?: string;
+  /** 人类可读的来源引用（URL / 文档路径 / 配置项）。 */
+  source?: string;
+  /** 事实被观察到的时间；与 created_at 区分。 */
+  observed_at?: string;
+  /** 配置事实 vs 当前状态。 */
+  fact_kind?: "config" | "state";
   raw_source_count?: number;
   evidence_count?: number;
   /** 观察层：出现尚未纳入的证据，召回应提示复核。 */

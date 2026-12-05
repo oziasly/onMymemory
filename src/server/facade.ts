@@ -64,6 +64,10 @@ export const facadeToolDefinitions = [
         aliases: { type: "array", items: { type: "string" } },
         parent_hubs: { type: "array", items: { type: "string" } },
         connections: { type: "array" },
+        raw_sources: { type: "array", description: "Hashed raw files backing this fact." },
+        source: { type: "string", description: "Human-readable provenance (URL / doc path / config key), not a hashed raw file." },
+        observed_at: { type: "string", description: "ISO timestamp when the fact was observed; defaults to now for fact_kind=state." },
+        fact_kind: { type: "string", enum: ["config", "state"], description: "config = durable configuration (requires source/raw_sources); state = current state that goes stale." },
         reason: { type: "string" }
       },
       required: ["statement"]

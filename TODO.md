@@ -59,7 +59,8 @@
 - [x] 真实会话校准：100 个会话 / 1630 条消息，收紧宽泛触发词后 9 条候选，
   0 条 `ephemeral`；`backfill-history` 干跑输出 salience 分布与命中 trigger。
 - [ ] 扩大样本（`eager` 档 / 更多会话），确认 `ephemeral` 的误杀率后再决定是否丢弃。
-- [ ] `remember` 支持可选 `source` / `observed_at`，让“配置事实”与“当前状态”可区分。
+- [x] `remember` 支持 `source` / `observed_at` / `fact_kind`：`config` 必须有来源，
+  `state` 默认记录观察时间；召回上下文渲染 `Fact kind` / `Source` / `Observed at`。
 - 判断标准见 [docs/记忆写入准则.md](docs/记忆写入准则.md)。
 
 ## P1: Replace Provider Stubs With Real Capabilities
