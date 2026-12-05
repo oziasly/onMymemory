@@ -15,6 +15,7 @@ import { readOkfNode } from "./okf.js";
 import { searchNodes } from "./graph.js";
 import { estimateTokens } from "./context-activation.js";
 import { checkNodeSources } from "./freshness.js";
+import { buildMemoryIndex } from "./memory-index.js";
 import type { ScopeSpec } from "./scope.js";
 import type { NexusDatabase } from "../storage/sqlite.js";
 
@@ -37,6 +38,12 @@ export type InjectionOptions = {
   maxNodes?: number;
   /** 单条正文字符上限。默认 120。 */
   itemChars?: number;
+  /** 是否加一段确定性的常驻索引（默认关；插件显式开启）。 */
+  includeStableIndex?: boolean;
+  /** 常驻索引的 token 上限，默认 160。 */
+  stableIndexBudgetTokens?: number;
+  /** 检索结果的时间衰减半衰期（天）；0 = 关闭。默认关，插件显式传 30。 */
+  decayHalfLifeDays?: number;
 };
 
 export type MemoryBlock = {
@@ -143,10 +150,33 @@ export function buildMemoryBlock(
     head.push(`项目：projects/${options.projectId}（${count} 条记忆${options.scope ? "" : "，检索范围：全部作用域"}）`);
   }
 
+  // 稳定层：只列“有什么、去哪找”，不占动态正文预算。最多 160 token，
+  // 且永远给动态命中留至少 80 token，避免索引把本轮证据挤光。
+  let stableIndexText = "";
+  if (options.includeStableIndex && budget > 80) {
+    const stableBudget = Math.min(options.stableIndexBudgetTokens ?? 160, budget - 80);
+    const stable = buildMemoryIndex(db, {
+      scope: options.scope,
+      // 项目行已经在上面渲染；这里只取索引正文，避免重复。
+      projectId: undefined,
+      budgetTokens: stableBudget,
+      perSection: 2
+    });
+    const compact = stable.text
+      .split("\n")
+      .filter((line, index) => !(index === 0 && line.startsWith("# ")))
+      .join("\n")
+      .trim();
+    if (stable.node_count > 0 && compact) stableIndexText = `## 常驻索引\n${compact}`;
+    if (stableIndexText) head.push(stableIndexText);
+  }
+
   const candidates: Candidate[] = [];
   const trimmedQuery = query.trim();
   if (trimmedQuery) {
-    for (const hit of searchNodes(db, trimmedQuery, maxNodes, options.scope)) {
+    for (const hit of searchNodes(db, trimmedQuery, maxNodes, options.scope, {
+      decayHalfLifeDays: options.decayHalfLifeDays
+    })) {
       try {
         const node = readOkfNode(hit.id);
         // 被否定的观察保留为历史，但不进提示词。
@@ -220,8 +250,8 @@ export function buildMemoryBlock(
   }
 
   if (body.length === 0) {
-    // 只有项目行也算有信息；否则返回空块。
-    if (!options.projectId) {
+    // 项目行或常驻索引也算有信息；否则返回空块。
+    if (!options.projectId && !stableIndexText) {
       return { text: "", hash: "", tokens: 0, nodeIds: [], omitted: candidates.length };
     }
   }

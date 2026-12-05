@@ -73,6 +73,8 @@ agent.cordis.yml`，或 `$DSH_HOME/.agent-presets/<id>/agent.cordis.yml`）每�
 | `injectMemory` | `true` | 每轮注入相关记忆块；只控制“读”，不影响 `capture` 的“写”。记忆块按 agent/session 隔离 |
 | `injectBudget` | 600 | 单会话注入块 token 预算（100..4000） |
 | `injectMaxNodes` | 6 | 注入块最多展开的节点数 |
+| `injectStableIndex` | `true` | 在注入块里加一段确定性的“常驻索引”（最多约 160 token） |
+| `recallDecayHalfLifeDays` | 30 | 检索时效半衰期（天）；`0` 关闭，老记忆最多损失一半排序分 |
 | `capture` | `light` | 自动捕获：`off` / `light`（只认显式指令）/ `eager`（额外认槽位事实） |
 | `report` | `true` | 通过宿主 web 服务器提供面板与快照页 |
 | `reportPath` | `/nexus/report` | **快照页**路径；API 固定为 `/nexus/api/*` 与 `/nexus/stats`，不随它变化 |

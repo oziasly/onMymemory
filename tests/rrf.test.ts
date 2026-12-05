@@ -50,6 +50,44 @@ describe("RRF fusion", () => {
     expect(perSourceCap(10)).toBe(20);
     expect(perSourceCap(50)).toBe(100);
   });
+
+  it("可选时效软加权：老记忆降权但有 0.5 地板", () => {
+    const db = freshDb();
+    const now = Date.parse("2026-12-06T00:00:00.000Z");
+    createNode(
+      { type: "claim", id: "rrf/decay_old", name: "衰减测试旧", summary: "衰减测试的旧说明。" },
+      {},
+      db
+    );
+    createNode(
+      { type: "claim", id: "rrf/decay_new", name: "衰减测试新", summary: "衰减测试的新说明。" },
+      {},
+      db
+    );
+    db.prepare("UPDATE nodes SET updated_at = ? WHERE id = ?").run(
+      new Date(now - 60 * 86_400_000).toISOString(),
+      "rrf/decay_old"
+    );
+    db.prepare("UPDATE nodes SET updated_at = ? WHERE id = ?").run(
+      new Date(now).toISOString(),
+      "rrf/decay_new"
+    );
+
+    const hits = searchNodes(db, "衰减测试", 10, undefined, {
+      decayHalfLifeDays: 30,
+      now
+    });
+    const old = hits.find((hit) => hit.id === "rrf/decay_old");
+    const fresh = hits.find((hit) => hit.id === "rrf/decay_new");
+    expect(old?.decay_weight).toBeCloseTo(0.5, 3);
+    expect(fresh?.decay_weight).toBeCloseTo(1, 3);
+    expect(old?.raw_score).toBeGreaterThan(0);
+    expect(old!.score).toBeLessThan(fresh!.score);
+
+    const noDecay = searchNodes(db, "衰减测试", 10, undefined, { decayHalfLifeDays: 0, now });
+    expect(noDecay.every((hit) => hit.decay_weight === undefined)).toBe(true);
+    db.close();
+  });
 });
 
 describe("budget degradation", () => {

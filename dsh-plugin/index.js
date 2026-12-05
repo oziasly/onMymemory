@@ -120,6 +120,12 @@ function normalizeConfig(raw) {
     throw new Error(`[nexusmemory] toolTimeoutMs must be positive, got ${JSON.stringify(config.toolTimeoutMs)}`);
   }
   const projectMap = config.projectMap && typeof config.projectMap === "object" ? config.projectMap : undefined;
+  const recallDecayHalfLifeDays = Number(config.recallDecayHalfLifeDays ?? 30);
+  if (!Number.isFinite(recallDecayHalfLifeDays) || recallDecayHalfLifeDays < 0 || recallDecayHalfLifeDays > 3650) {
+    throw new Error(
+      `[nexusmemory] recallDecayHalfLifeDays must be a number within 0..3650, got ${JSON.stringify(config.recallDecayHalfLifeDays)}`
+    );
+  }
   return {
     storageRoot: config.storageRoot ? String(config.storageRoot) : undefined,
     mode,
@@ -139,6 +145,8 @@ function normalizeConfig(raw) {
     injectMemory: config.injectMemory !== false,
     injectBudget,
     injectMaxNodes: Number(config.injectMaxNodes ?? 6),
+    injectStableIndex: config.injectStableIndex !== false,
+    recallDecayHalfLifeDays,
     capture,
     log: config.log !== false
   };
@@ -365,7 +373,9 @@ async function applyPlugin(ctx, rawConfig) {
           scope: scope?.scope,
           projectId: scope?.projectId,
           budgetTokens: config.injectBudget,
-          maxNodes: config.injectMaxNodes
+          maxNodes: config.injectMaxNodes,
+          includeStableIndex: config.injectStableIndex,
+          decayHalfLifeDays: config.recallDecayHalfLifeDays
         });
         if (!block.text) {
           // 查询没命中时也要有"项目在还是不在"的信息：用空查询重建一次
@@ -375,7 +385,9 @@ async function applyPlugin(ctx, rawConfig) {
               scope: scope.scope,
               projectId: scope.projectId,
               budgetTokens: config.injectBudget,
-              maxNodes: config.injectMaxNodes
+              maxNodes: config.injectMaxNodes,
+              includeStableIndex: config.injectStableIndex,
+              decayHalfLifeDays: config.recallDecayHalfLifeDays
             });
             if (profileOnly.text) {
               sessionState.setBlock(sessionKey, profileOnly);

@@ -139,6 +139,29 @@ describe("buildMemoryBlock", () => {
     expect(block.text).toContain(MEMORY_TAG_OPEN);
   });
 
+  it("可选常驻索引：空查询也告诉模型库里有什么、去哪里找", () => {
+    const db = freshDb();
+    createNode({ id: "projects/demo", name: "Demo 项目", type: "hub", summary: "示例项目。" }, {}, db);
+    createNode(
+      { id: "projects/demo/构建工具", name: "构建工具", type: "decision", summary: "用 tsc 构建。" },
+      {},
+      db
+    );
+
+    const withIndex = buildMemoryBlock(db, "", {
+      projectId: "demo",
+      includeStableIndex: true,
+      budgetTokens: 600
+    });
+    expect(withIndex.text).toContain("常驻索引");
+    expect(withIndex.text).toContain("最近决策");
+    expect(withIndex.text).toContain("projects/demo/构建工具");
+    expect(withIndex.tokens).toBeLessThanOrEqual(600);
+
+    const withoutIndex = buildMemoryBlock(db, "", { projectId: "demo", includeStableIndex: false });
+    expect(withoutIndex.text).not.toContain("常驻索引");
+  });
+
   it("scope 过滤生效：project scope 下不返回 user 平面节点", () => {
     const db = freshDb();
     createNode({ id: "user/tech_preference", name: "技术偏好", type: "decision", summary: "偏好 TypeScript。" }, { session: "t" }, db);

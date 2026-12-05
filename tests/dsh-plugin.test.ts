@@ -161,6 +161,7 @@ describe("DSH 插件运行边界", () => {
     expect(a.sections).toHaveLength(1);
     expect(b.sections).toHaveLength(1);
     expect(textA).toContain("projects/project_a");
+    expect(textA).toContain("常驻索引");
     expect(textA).not.toContain("project_b");
     expect(textB).toContain("projects/project_b");
     expect(textB).not.toContain("project_a");

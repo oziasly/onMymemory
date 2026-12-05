@@ -116,6 +116,12 @@ export type SearchCandidate = {
   confidence?: number;
   source_type?: string;
   raw_source_count?: number;
+  /** 节点内容更新时间；参与可选的时效软加权。 */
+  updated_at?: string;
+  /** 时效加权前的 RRF 分（仅启用衰减时出现，便于审计）。 */
+  raw_score?: number;
+  /** 时效权重，0.5–1（仅启用衰减时出现）。 */
+  decay_weight?: number;
 };
 
 export type GraphEdge = {

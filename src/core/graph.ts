@@ -10,6 +10,7 @@ type NodeRow = {
   confidence?: number | null;
   source_type?: string | null;
   raw_source_count?: number | null;
+  updated_at?: string | null;
 };
 
 type EdgeRow = {
@@ -24,6 +25,7 @@ const NODE_QUALITY_COLUMNS = `
   , COALESCE(json_extract(n.yaml_metadata, '$.confidence'), 0.5) AS confidence
   , json_extract(n.yaml_metadata, '$.source_type') AS source_type
   , json_array_length(json_extract(n.yaml_metadata, '$.raw_sources')) AS raw_source_count
+  , n.updated_at AS updated_at
 `;
 
 function ftsQuery(query: string): string {
@@ -64,6 +66,35 @@ function applyQualityPenalty(candidate: SearchCandidate): SearchCandidate {
 /** RRF 常数：score = Σ 1 / (K + rank)。与竞品同口径，便于横向比较。 */
 const RRF_K = 60;
 
+/** 时效地板：老记忆最多损失一半排序分，不因旧而永远沉底。 */
+const DECAY_FLOOR = 0.5;
+
+export type SearchOptions = {
+  /** 时间衰减半衰期（天）；0/缺省 = 关闭。 */
+  decayHalfLifeDays?: number;
+  /** 注入固定时钟，便于测试。 */
+  now?: number;
+};
+
+function applyTimeDecay(
+  candidate: SearchCandidate,
+  halfLifeDays: number | undefined,
+  now: number
+): SearchCandidate {
+  if (!(halfLifeDays && halfLifeDays > 0)) return candidate;
+  const updatedAt = candidate.updated_at ? Date.parse(candidate.updated_at) : Number.NaN;
+  const ageDays = Number.isFinite(updatedAt) ? Math.max(0, (now - updatedAt) / 86_400_000) : Infinity;
+  const weight = Number.isFinite(ageDays)
+    ? Math.max(DECAY_FLOOR, 0.5 ** (ageDays / halfLifeDays))
+    : DECAY_FLOOR;
+  return {
+    ...candidate,
+    raw_score: candidate.score,
+    score: candidate.score * weight,
+    decay_weight: weight
+  };
+}
+
 /** 单路结果在被融合前的截断上限：防止某一路独占候选池。 */
 export function perSourceCap(limit: number): number {
   return Math.max(limit * 2, 20);
@@ -78,7 +109,7 @@ type ArmHit = { id: string; name: string; type: OkfNodeType; row: NodeRow; rank:
  * 问题有三个：分数是拍的、多路命中不会互相加强、加第 5 路必须改打分表。
  * RRF 只依赖名次，天然支持任意路数，并把"被多路同时命中"表达成分数更高。
  */
-function fuseByRrf(arms: ArmHit[][], cap: number): SearchCandidate[] {
+function fuseByRrf(arms: ArmHit[][], cap: number, options: SearchOptions = {}): SearchCandidate[] {
   const byId = new Map<string, { row: NodeRow; score: number; perPath: SearchPath[] }>();
 
   for (const arm of arms) {
@@ -105,14 +136,22 @@ function fuseByRrf(arms: ArmHit[][], cap: number): SearchCandidate[] {
         per_path: perPath,
         confidence: entry.row.confidence ?? undefined,
         source_type: entry.row.source_type ?? undefined,
-        raw_source_count: entry.row.raw_source_count ?? undefined
+        raw_source_count: entry.row.raw_source_count ?? undefined,
+        updated_at: entry.row.updated_at ?? undefined
       };
-      return applyQualityPenalty(candidate);
+      const decayed = applyTimeDecay(candidate, options.decayHalfLifeDays, options.now ?? Date.now());
+      return applyQualityPenalty(decayed);
     })
     .sort((a, b) => b.score - a.score);
 }
 
-export function searchNodes(db: NexusDatabase, query: string, limit = 10, scope?: ScopeSpec): SearchCandidate[] {
+export function searchNodes(
+  db: NexusDatabase,
+  query: string,
+  limit = 10,
+  scope?: ScopeSpec,
+  options: SearchOptions = {}
+): SearchCandidate[] {
   const normalized = normalizeText(query);
   if (!normalized) return [];
   const cap = perSourceCap(limit);
@@ -159,7 +198,8 @@ LIMIT ?
 
   return fuseByRrf(
     [toHits(exact, "exact"), toHits(aliasRows, "alias"), toHits(likeRows, "like"), toHits(ftsRows, "fts")],
-    cap
+    cap,
+    options
   ).slice(0, limit);
 }
 
