@@ -58,6 +58,7 @@ const RELATION_LABELS: Record<string, string> = {
   part_of: "归属",
   supports: "支持",
   supersedes: "取代",
+  contradict: "矛盾",
   contradicts: "矛盾",
   related_to: "相关",
   distinct_from: "区分",
@@ -68,7 +69,8 @@ const RELATION_HINTS: Record<string, string> = {
   part_of: "这条记忆属于某个主题/项目。",
   supports: "一条记忆为另一条提供证据。",
   supersedes: "新记录让旧记录过时：旧的保留，但不再当结论用。",
-  contradicts: "两条说法对不上，至少有一条应该作废。",
+  contradict: "两条说法对不上：两条都保留，检索时会提醒；哪条作废由人裁决。",
+  contradicts: "两条说法对不上：两条都保留，检索时会提醒；哪条作废由人裁决。",
   related_to: "彼此有关，但没有对错之分。",
   distinct_from: "长得像，但确实是两件事。",
   succeeds: "新旧版本前后接替。"
@@ -362,7 +364,7 @@ ${table(
 )}
 
 <h2>值得留意：新说法取代旧说法、对不上的矛盾</h2>
-<p class="hint">「取代」= 后来确认新记录更准，旧的保留但不再当结论用；「矛盾」= 两条记录对不上，至少一条应作废；「区分」= 看着像，其实是两回事。</p>
+<p class="hint">「取代」= 后来确认新记录更准，旧的保留但不再当结论用；「矛盾」= 两条记录对不上：两条都保留着，检索时会提醒，哪条作废由人裁决；「区分」= 看着像，其实是两回事。这一节列的是已经登记在案的关系，不是待办——需要你处理的都在上一节。</p>
 ${table(
   ["新的说法", "关系", "旧的说法", "时间"],
   conflicts.map((row) => [
