@@ -63,6 +63,21 @@
   `state` 默认记录观察时间；召回上下文渲染 `Fact kind` / `Source` / `Observed at`。
 - 判断标准见 [docs/记忆写入准则.md](docs/记忆写入准则.md)。
 
+## P1: 配置事实 / 当前状态的后续行为（2026-12-06）
+
+- [ ] `state` 老化：`observed_at` 超过阈值（默认 30 天，可配）时降权，并生成
+  `refresh_state` 提议；不自动删除，也不静默改写。
+- [ ] `config` 召回偏好：带 `source` 的配置事实优先展示来源；配置变化时按
+  `source` 定位复核。注意 `source` 是字符串、不做 hash 校验；需要文件级校验时
+  仍用 `raw_sources`。
+- [ ] 状态刷新闭环：新增 `refresh_state` 动作（或 `updateNode` 的专用路径），
+  更新 `observed_at` 时保留旧值/历史，避免“刷新即覆盖”。
+- [ ] `remember` 幂等复用目前不会更新新传入的 `source` / `observed_at`；
+  决定是否补“仅在字段缺失时填充”，避免重复写。
+- [ ] 检索支持 `fact_kind` 过滤（`kind=config|state`）并补测试。
+- [ ] 把 `memory-index` 默认接进 DSH 每轮注入（配置开关 + 小预算），
+  这是解决“模型不主动调工具”的下一步。
+
 ## P1: Replace Provider Stubs With Real Capabilities
 
 - Add a PDF text extraction provider.
