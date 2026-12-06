@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Local-first dialogue-driven semantic context engine.",
+  "license": "AGPL-3.0-or-later",
   "bin": {
     "nexusmemory": "./dist/src/server/mcp-server.js"
   },
