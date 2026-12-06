@@ -764,6 +764,8 @@ npm run bench:quick   # 预算断言应全部通过
 
 本项目以 **[GNU Affero General Public License v3.0 或更新版本](LICENSE)** 发布（SPDX：`AGPL-3.0-or-later`），版权归 [oziasly](https://github.com/oziasly) 所有。
 
+`Copyright (C) 2026 oziasly`。`LICENSE` 保持 GNU 原文逐字不变（GitHub 才能自动识别成 AGPL-3.0），版权与归属以本节为准。
+
 一句话版本：**随便用、随便改、可以拿它做收费服务，但你分发出去的改版、以及对外提供的服务，必须开源。**
 
 选 AGPL 而不是 MIT 的理由：这个项目的价值集中在「记忆怎么写入、怎么检索、怎么被人裁决」这套实现上，被整段抄进闭源产品再高价卖出，是作者最不希望看到的结果；AGPL 只要求"对外分发或对外服务时把改动吐回来"，自用和内部部署不受任何限制。
